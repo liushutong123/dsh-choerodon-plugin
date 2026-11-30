@@ -24,7 +24,7 @@ plugin_manager install_bundle target=<插件目录绝对路径>
 或者用打好的 tarball：
 
 ```
-plugin_manager install_bundle target=file:<dsh-choerodon-0.9.4.tgz 的绝对路径>
+plugin_manager install_bundle target=file:<dsh-choerodon.tgz 的绝对路径>
 ```
 
 装完重启 DSH。侧栏出现「猪齿鱼」，设置里的插件列表会出现 `dsh-choerodon`。
@@ -166,6 +166,12 @@ plugin_manager install_bundle target=file:<dsh-choerodon-0.9.4.tgz 的绝对路�
 「有新任务」里的每条都能点开对应工作项。点进去时如果单已经不在了（被删、没权限），
 面板顶部会明确说「这张工作项已经没了」并给刷新入口，不会开一个空抽屉；
 如果单已经改派给别人，详情照常能看，但会提示「已不在你名下、关掉后要切到「全部」才找得到」。
+## v0.9.5 修复（兼容 DSH 0.2.3 的路由鉴权）
+
+- 修掉 `cannot get property "connection.authentication" without inject`：v0.9.4 自定义的 `/choerodon` 准入栅栏在 0.2.3 上读取已移除的 `connection.requestRejection`，cordis 守卫抛错被包成 HTTP 500，面板整块不可用。现在路由改用宿主原生 `auth: 'required'`，由 `webserver/authorize` 统一做 Host/Origin + 凭据校验，不再自己读 `ctx.connection`。
+- 旧宿主（0.2.2 及以前）保留 fail-closed 兜底闸门：走 `ctx.reflect.get` 并全程 try/catch，取不到旧 API 时绝不让异常冒泡成 500。
+- 安装路径经 junction 指向本仓库，源码改完即生效于 profile；进程内旧代码需重启 DSH 才会替换。
+
 ## v0.9.4 新增（HTTP 路由接入宿主准入）
 
 - /choerodon 下的所有路由先过宿主自己的请求闸门：ctx.connection.admit()（DSH 0.2.3 起）或更老宿主的 equestRejection()，两种形态都认；宿主没提供这一层时按 503 拒绝，不退回放行。此前这条路由不做任何准入，本机任意网页都能直接调，绕开了 DSH 的浏览器登录。

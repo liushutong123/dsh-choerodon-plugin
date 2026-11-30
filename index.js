@@ -71,7 +71,7 @@ const STATUS_TTL = 12 * 60 * 60 * 1000
 /** 新任务基线的取样口径版本；换口径就 +1，旧基线会被静默重建。 */
 const BASELINE_VERSION = 2
 /** 宿主半区能力版本：与 package.json 的 version 同步递增，界面拿它对账。 */
-const HOST_VERSION = '0.9.4'
+const HOST_VERSION = '0.9.5'
 
 function statusRank(status) {
   const index = STATUS_RANK.indexOf(status.name)
@@ -525,34 +525,31 @@ export class ChoerodonPlugin {
   // ---------- 连接准入 ----------
 
   /**
-   * 把每条路由挂到宿主自己的请求闸门上：Origin/Host 检查 + 浏览器凭据校验。
+   * 旧宿主（DSH 0.2.2 及以前）没有 webserver/authorize，补一道 fail-closed 兜底。
    *
-   * <p>插件自己起的那条 `/choerodon` 路由原先不做任何准入，本机任意网页都能直接调，
-   * 等于绕开了 DSH 的浏览器登录。这里改成先过 `ctx.connection`：0.2.3 起是
-   * `admit()`（返回 `{ peer }` 或 `{ rejection }`），更老的宿主是 `requestRejection()`
-   * （直接返回拒绝码），两种形态都认。宿主没提供这一层时按拒绝处理，不退回放行。</p>
+   * <p>0.2.3+ 由路由上的 `auth:'required'` 交给宿主的 webserver/authorize 统一校验，
+   * 这里取不到旧的 requestRejection 就原样放行。取值走 `ctx.reflect.get` 而不是
+   * `ctx.get`，并且整段包在 try/catch 里：cordis 对未 inject 的属性 getter 会抛
+   * "cannot get property ... without inject"，绝不能让它把整个面板打成 HTTP 500。</p>
    *
-   * @returns {Promise<number|undefined>} 拒绝时的 HTTP 状态码；放行时 undefined
+   * @returns {Promise<number|undefined>} 旧宿主拒绝时的 HTTP 状态码；否则 undefined
    */
-  async admitRequest(req) {
-    const connection = this.ctx.get('connection')
-    if (!connection) return 503
-    const legacy = connection.requestRejection
-    if (typeof legacy === 'function') {
+  async legacyAdmission(req) {
+    let connection
+    try {
+      connection = this.ctx.reflect?.get('connection', false)
+    } catch {
+      return undefined
+    }
+    if (!connection) return undefined
+    try {
+      const legacy = connection.requestRejection
+      if (typeof legacy !== 'function') return undefined
       const rejection = await legacy.call(connection, req)
       return typeof rejection === 'number' ? rejection : undefined
+    } catch {
+      return undefined
     }
-    if (typeof connection.admit === 'function') {
-      const admission = connection.admit({
-        headers: req.headers,
-        method: req.method,
-        url: req.url,
-        socket: req.socket,
-      })
-      if (admission && typeof admission.rejection === 'number') return admission.rejection
-      return admission && admission.peer !== undefined ? undefined : 401
-    }
-    return 503
   }
 
   // ---------- 持久化 ----------
@@ -4882,9 +4879,13 @@ export function apply(ctx, config) {
     ctx.webServer.register({
       kind: 'prefix',
       path: '/choerodon',
+      // 0.2.3+ 由宿主的 webserver/authorize 统一做 Host/Origin + 凭据校验；
+      // 旧宿主没有这一层，由下面的 legacyAdmission 兜底。不能自己读
+      // ctx.connection  —— 插件只 inject 了 webServer，读它会抛 "without inject"。
+      auth: 'required',
       handler: (req, res) => {
         plugin
-          .admitRequest(req)
+          .legacyAdmission(req)
           .then((rejection) => {
             if (rejection) return replyJson(res, rejection, { message: '请求未通过宿主的连接准入校验' })
             return plugin.ready.then(() => dispatch(plugin, req, res))
