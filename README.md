@@ -24,7 +24,7 @@ plugin_manager install_bundle target=<插件目录绝对路径>
 或者用打好的 tarball：
 
 ```
-plugin_manager install_bundle target=file:<dsh-choerodon-0.9.2.tgz 的绝对路径>
+plugin_manager install_bundle target=file:<dsh-choerodon-0.9.3.tgz 的绝对路径>
 ```
 
 装完重启 DSH。侧栏出现「猪齿鱼」，设置里的插件列表会出现 `dsh-choerodon`。
@@ -166,6 +166,16 @@ plugin_manager install_bundle target=file:<dsh-choerodon-0.9.2.tgz 的绝对路�
 「有新任务」里的每条都能点开对应工作项。点进去时如果单已经不在了（被删、没权限），
 面板顶部会明确说「这张工作项已经没了」并给刷新入口，不会开一个空抽屉；
 如果单已经改派给别人，详情照常能看，但会提示「已不在你名下、关掉后要切到「全部」才找得到」。
+## v0.9.3 新增（多任务并行并发安全）
+
+面向"多个工作项同时开会话、改同一个仓库甚至同一个文件"的场景，修掉两处并发隐患：
+
+- **建分支不再切换主工作区**：旧实现会 `checkout <来源分支>` + `pull --ff-only`，并行建分支时多个会话反复切换同一个主工作区，撞 `index.lock`，主工作区一旦有未提交改动还会让所有建分支失败。新实现只 `fetch` 远端引用，再从本地分支与 `origin/<base>` 里挑较新的提交，直接用提交哈希 `git worktree add -b`。主工作区始终停在用户自己的分支，dirty 不阻塞，分支被 worktree 占用也不冲突。
+- **共享 Git 元数据操作按仓库串行**：每个仓库一把锁（进程内队列 + `.git/dsh-choerodon.lock` 跨进程文件锁，60 秒视为陈旧自动清理、30 秒拿不到报错）。`fetch` / `worktree add` / `prune` 全程在锁内，避免并发写半写的 worktree 注册。建好之后各会话的编码照常并行。
+- 已存在分支复用时依旧不合并、不动 Git 历史，只统计落后提交数。
+
+配套方案、SOP 与测试报告见 `docs/多任务并行开发方案与SOP.md`。
+
 ## v0.9.2 新增
 
 - 会话头不再放「本次工作项」入口：从工作项建的会话就停在输入框那一屏，再放一个入口只是和草稿重复。

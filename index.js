@@ -9,7 +9,7 @@
 import { createServer } from 'node:http'
 import { createDecipheriv, createECDH, createHash, hkdfSync, randomBytes, randomUUID } from 'node:crypto'
 import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
-import { existsSync } from 'node:fs'
+import { existsSync, openSync, closeSync, unlinkSync, statSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { execFile } from 'node:child_process'
@@ -71,7 +71,7 @@ const STATUS_TTL = 12 * 60 * 60 * 1000
 /** 新任务基线的取样口径版本；换口径就 +1，旧基线会被静默重建。 */
 const BASELINE_VERSION = 2
 /** 宿主半区能力版本：与 package.json 的 version 同步递增，界面拿它对账。 */
-const HOST_VERSION = '0.9.1'
+const HOST_VERSION = '0.9.3'
 
 function statusRank(status) {
   const index = STATUS_RANK.indexOf(status.name)
@@ -512,6 +512,11 @@ export class ChoerodonPlugin {
     this.sessions = new Set()
     /** 工作项类型清单缓存：建子任务要挑 sub_task，别每次现查。 */
     this.typesCache = null
+    /**
+     * 每个仓库一条串行队列：建 worktree / fetch / prune 这类改动共享 Git 元数据的操作必须互斥。
+     * 只在进程内排队；跨进程用 .git/dsh-choerodon.lock 文件锁兜底（见 withRepoLock）。
+     */
+    this.repoQueues = new Map()
     this.ready = this.load().catch((error) => {
       this.loadError = error instanceof Error ? error : new Error('插件状态初始化失败')
     })
@@ -3353,6 +3358,63 @@ export class ChoerodonPlugin {
     }
   }
 
+  // ---------- 并发锁：共享 Git 元数据操作串行化 ----------
+
+  /**
+   * 每个仓库的临界区：进程内排队 + 跨进程文件锁。
+   *
+   * 多个会话同时从工作项建分支时，fetch / worktree add / prune 都会改 .git 下的共享元数据，
+   * 并发会出现 index.lock 冲突，或让 worktree list 读到半写的注册目录。
+   * 整段「解析来源 + 建 worktree + 写上下文」必须串行；建好之后的编码各自并行。
+   */
+  async withRepoLock(root, fn) {
+    const key = resolve(root)
+    const prev = this.repoQueues.get(key) ?? Promise.resolve()
+    let release
+    const gate = new Promise((resolveGate) => { release = resolveGate })
+    const tail = prev.catch(() => {}).then(() => gate)
+    this.repoQueues.set(key, tail)
+    await prev.catch(() => {})
+    try {
+      return await this.withFileLock(root, fn)
+    } finally {
+      release()
+      if (this.repoQueues.get(key) === tail) this.repoQueues.delete(key)
+    }
+  }
+
+  /**
+   * 跨进程文件锁：openSync('wx') 原子创建锁文件，抢不到就短轮询。
+   * 超过 60 秒的锁文件当作上次进程崩溃遗留清理掉；30 秒拿不到直接报错。
+   * 锁文件放在公共 .git 目录下，跟仓库走，主仓库与所有 worktree 共用同一把。
+   */
+  async withFileLock(root, fn, timeoutMs = 30000) {
+    const common = await this.exec(['git', '-C', root, 'rev-parse', '--git-common-dir'], root)
+    const gitDir = common.ok && common.stdout.trim() ? resolve(root, common.stdout.trim()) : join(root, '.git')
+    const lock = join(gitDir, 'dsh-choerodon.lock')
+    const start = Date.now()
+    let fd = -1
+    while (Date.now() - start < timeoutMs) {
+      try {
+        fd = openSync(lock, 'wx')
+        break
+      } catch (error) {
+        if (error.code !== 'EEXIST') throw error
+        try {
+          if (Date.now() - statSync(lock).mtimeMs > 60000) unlinkSync(lock)
+        } catch {}
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, 25))
+      }
+    }
+    if (fd < 0) throw new Error(`获取仓库锁超时（${lock}），可能有其它会话长时间占用`)
+    try {
+      return await fn()
+    } finally {
+      closeSync(fd)
+      try { unlinkSync(lock) } catch {}
+    }
+  }
+
   // ---------- 工作区 / 分支 ----------
 
   /**
@@ -3638,34 +3700,46 @@ export class ChoerodonPlugin {
   }
 
   /**
-   * 建分支前把主工作区切到来源分支并快进一次，保证新分支基于最新代码。
-   * 只做 fetch/checkout/pull --ff-only，绝不 push、merge、reset --hard。
+   * 解析新分支的来源提交，不碰主工作区。
+   *
+   * 旧实现会 checkout 来源分支 + pull --ff-only：多任务并行时主工作区被反复切换，
+   * 并发 checkout 撞 index.lock，主工作区 dirty 时还会直接建不了分支。
+   * 新实现只 fetch 远端引用，再从本地分支或 origin/<base> 里挑较新的那个提交，
+   * 把提交哈希交给 worktree add。主工作区始终停在用户自己的分支，dirty 也不受影响。
+   * 全程不 push、不 merge、不 checkout、不 reset。
    */
   async prepareBase(root, base) {
     const warnings = []
-    const status = await this.exec(['git', '-C', root, 'status', '--porcelain'], root)
-    if (status.stdout.trim()) {
-      throw new Error('主工作区有未提交的改动，先处理掉再建分支，避免切换分支时丢东西')
-    }
-    const exists = await this.exec(['git', '-C', root, 'rev-parse', '--verify', `refs/heads/${base}`], root)
-    if (!exists.ok) {
-      const remote = await this.exec(['git', '-C', root, 'rev-parse', '--verify', `refs/remotes/origin/${base}`], root)
-      if (!remote.ok) throw new Error(`仓库里没有分支 ${base}`)
-      const track = await this.exec(['git', '-C', root, 'checkout', '--track', `origin/${base}`], root)
-      if (!track.ok) throw new Error(`切到 ${base} 失败：${track.stderr.trim()}`)
-    } else {
-      const checkout = await this.exec(['git', '-C', root, 'checkout', base], root)
-      if (!checkout.ok) throw new Error(`切到 ${base} 失败：${checkout.stderr.trim()}`)
-    }
     const fetch = await this.exec(['git', '-C', root, 'fetch', 'origin', base], root)
     if (!fetch.ok) {
-      warnings.push(`fetch origin ${base} 未成功：${fetch.stderr.trim() || '网络或凭据问题'}`)
-    } else {
-      const pull = await this.exec(['git', '-C', root, 'pull', '--ff-only', 'origin', base], root)
-      if (!pull.ok) warnings.push(`pull 未快进：${pull.stderr.trim() || pull.stdout.trim()}`)
+      warnings.push(`fetch origin ${base} 未成功：${fetch.stderr.trim() || '网络或凭据问题'}，改用本地已有引用`)
     }
-    const head = await this.exec(['git', '-C', root, 'rev-parse', '--short', 'HEAD'], root)
-    return { commit: head.stdout.trim(), warnings }
+
+    const local = await this.exec(['git', '-C', root, 'rev-parse', '--verify', `refs/heads/${base}`], root)
+    const remote = await this.exec(['git', '-C', root, 'rev-parse', '--verify', `refs/remotes/origin/${base}`], root)
+    let commit = ''
+    let source = ''
+    if (remote.ok && local.ok) {
+      const localTs = Number((await this.exec(['git', '-C', root, 'log', '-1', '--format=%ct', base], root)).stdout.trim())
+      const remoteTs = Number((await this.exec(['git', '-C', root, 'log', '-1', '--format=%ct', `origin/${base}`], root)).stdout.trim())
+      const useRemote = remoteTs >= localTs
+      commit = (useRemote ? remote : local).stdout.trim()
+      source = useRemote ? `origin/${base}` : base
+    } else if (remote.ok) {
+      commit = remote.stdout.trim()
+      source = `origin/${base}`
+    } else if (local.ok) {
+      commit = local.stdout.trim()
+      source = base
+    } else {
+      throw new Error(`仓库里没有分支 ${base}，本地与 origin 都找不到`)
+    }
+    if (!commit) throw new Error(`解析来源分支 ${base} 的提交失败`)
+
+    // 主工作区是否干净已经与建分支无关，但记一笔让用户知道没动过它。
+    const status = await this.exec(['git', '-C', root, 'status', '--porcelain'], root)
+    if (status.stdout.trim()) warnings.push('主工作区有未提交改动；本次未切换、未清理，原样保留')
+    return { commit, ref: source, warnings }
   }
 
   /** 让 .worktrees 目录不进入主仓库的改动列表。 */
@@ -3744,8 +3818,8 @@ export class ChoerodonPlugin {
 
   /**
    * 按工作项创建 Git 分支与 worktree：目录放主仓库下的 .worktrees/。
-   * 分支名 `feature-<编号>` / `bugfix-<编号>`；已存在就复用并把来源分支的代码合并进来。
-   * 只做本地操作，不 push；合并主分支代码是唯一允许的写操作。
+   * 分支名 `feature-<编号>` / `bugfix-<编号>`；已存在就复用，不做任何合并。
+   * 只做本地操作，不 push；改共享 Git 元数据的部分按仓库串行（withRepoLock）。
    */
   async createWorktree(input = {}) {
     const issueId = String(input.issueId ?? '')
@@ -3760,6 +3834,13 @@ export class ChoerodonPlugin {
       return await this.openFixedSession({ root, fixedBranch: input.fixedBranch, detail, issueNum, input })
     }
 
+    // 建分支会改 .git 共享元数据（fetch / worktree add / prune），必须按仓库串行。
+    // 多个会话同时从工作项建会话时，锁保证不会撞 index.lock 或读到半写的 worktree 注册。
+    return await this.withRepoLock(root, () => this.createWorktreeLocked({ input, root, detail, issueNum, issueId }))
+  }
+
+  /** 建分支的临界区：由 withRepoLock 串行调用。 */
+  async createWorktreeLocked({ input, root, detail, issueNum, issueId }) {
     const kind = input.kind === 'bugfix' ? 'bugfix' : 'feature'
     const branch = safeName(`${kind}-${issueNum}`)
 
@@ -3819,9 +3900,12 @@ export class ChoerodonPlugin {
     }
 
     if (!worktreeReady) {
+      // 新分支基于 prepareBase 解析出的具体提交，而不是 checkout 主工作区到 base。
+      // 提交哈希让 worktree add 完全不碰主工作区：dirty 不阻塞、分支被占用也不冲突。
+      const startPoint = reused ? branch : (preparedRef?.commit || base)
       const created = reused
         ? await this.exec(['git', '-C', root, 'worktree', 'add', target, branch], root)
-        : await this.exec(['git', '-C', root, 'worktree', 'add', '-b', branch, target, base], root)
+        : await this.exec(['git', '-C', root, 'worktree', 'add', '-b', branch, target, startPoint], root)
       if (!created.ok) throw new Error(`创建 worktree 失败：${created.stderr.trim() || created.message}`)
     }
 
