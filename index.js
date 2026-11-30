@@ -71,7 +71,7 @@ const STATUS_TTL = 12 * 60 * 60 * 1000
 /** 新任务基线的取样口径版本；换口径就 +1，旧基线会被静默重建。 */
 const BASELINE_VERSION = 2
 /** 宿主半区能力版本：与 package.json 的 version 同步递增，界面拿它对账。 */
-const HOST_VERSION = '0.9.3'
+const HOST_VERSION = '0.9.4'
 
 function statusRank(status) {
   const index = STATUS_RANK.indexOf(status.name)
@@ -520,6 +520,39 @@ export class ChoerodonPlugin {
     this.ready = this.load().catch((error) => {
       this.loadError = error instanceof Error ? error : new Error('插件状态初始化失败')
     })
+  }
+
+  // ---------- 连接准入 ----------
+
+  /**
+   * 把每条路由挂到宿主自己的请求闸门上：Origin/Host 检查 + 浏览器凭据校验。
+   *
+   * <p>插件自己起的那条 `/choerodon` 路由原先不做任何准入，本机任意网页都能直接调，
+   * 等于绕开了 DSH 的浏览器登录。这里改成先过 `ctx.connection`：0.2.3 起是
+   * `admit()`（返回 `{ peer }` 或 `{ rejection }`），更老的宿主是 `requestRejection()`
+   * （直接返回拒绝码），两种形态都认。宿主没提供这一层时按拒绝处理，不退回放行。</p>
+   *
+   * @returns {Promise<number|undefined>} 拒绝时的 HTTP 状态码；放行时 undefined
+   */
+  async admitRequest(req) {
+    const connection = this.ctx.get('connection')
+    if (!connection) return 503
+    const legacy = connection.requestRejection
+    if (typeof legacy === 'function') {
+      const rejection = await legacy.call(connection, req)
+      return typeof rejection === 'number' ? rejection : undefined
+    }
+    if (typeof connection.admit === 'function') {
+      const admission = connection.admit({
+        headers: req.headers,
+        method: req.method,
+        url: req.url,
+        socket: req.socket,
+      })
+      if (admission && typeof admission.rejection === 'number') return admission.rejection
+      return admission && admission.peer !== undefined ? undefined : 401
+    }
+    return 503
   }
 
   // ---------- 持久化 ----------
@@ -4850,8 +4883,12 @@ export function apply(ctx, config) {
       kind: 'prefix',
       path: '/choerodon',
       handler: (req, res) => {
-        plugin.ready
-          .then(() => dispatch(plugin, req, res))
+        plugin
+          .admitRequest(req)
+          .then((rejection) => {
+            if (rejection) return replyJson(res, rejection, { message: '请求未通过宿主的连接准入校验' })
+            return plugin.ready.then(() => dispatch(plugin, req, res))
+          })
           .catch((error) => {
             if (res.headersSent) return res.destroy()
             replyJson(res, 500, { message: error instanceof Error ? error.message : '插件内部错误' })
