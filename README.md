@@ -5,7 +5,7 @@ Host 半区负责登录、平台请求与模型路由，Client 半区提供左�
 
 ## 装法
 
-插件是纯 ESM，无第三方依赖、无构建步骤，`index.js` 与 `client.js` 就是运行时产物。
+插件是纯 ESM、无构建步骤，`index.js` 与 `client.js` 就是运行时产物。核心功能无第三方依赖；「测试环境」的数据库连通性探测按需用到可选驱动（mysql2 / pg / oracledb），没装也不影响其它功能——需要时在插件目录执行 `npm install --no-save mysql2 pg oracledb` 即可。
 
 已在 DSH 0.2.2-rc.5 / 0.2.3（desktop profile）上验证。
 
@@ -166,6 +166,16 @@ plugin_manager install_bundle target=file:<dsh-choerodon.tgz 的绝对路径>
 「有新任务」里的每条都能点开对应工作项。点进去时如果单已经不在了（被删、没权限），
 面板顶部会明确说「这张工作项已经没了」并给刷新入口，不会开一个空抽屉；
 如果单已经改派给别人，详情照常能看，但会提示「已不在你名下、关掉后要切到「全部」才找得到」。
+## v0.10.0 新增（会话工作方式约定 + 测试环境管理）
+
+- **会话默认提示词换成一套工作方式约定**：从工作项创建会话时，工作项信息块（概要、状态、经办人、计划、分支、目录、描述、图片）原样保留，末尾 `---` 之后改为固定段 + 可选项：固定段要求先出设计文档再开发、测试数据自己造、涉及前端先出接口文档；可选项按创建时的选择拼入「测试环境」与「前端改动」两段。原来那句「改状态或改经办人请调 choerodon_update」已移除。
+- **测试环境管理**：新增「测试环境」tab 与 `GET/POST/DELETE /test-environments`、`POST /test-environments/check` 四个接口。一个环境记录测试地址、认证方式（账号密码 / bearer token / 无）以及可选的数据库与 Redis 连接；连通性按认证方式换 token 探网关，数据库按类型用 mysql2 / pg / oracledb 真实连一次并 `SELECT 1`，Redis 逐节点 `PING`，任一节点失败整项判失败。
+- **凭据只存本地**：环境信息写 `$DSH_HOME/choerodon-harness/test-environments.json`（0600，与 `state.json` 分开），接口一律脱敏只回「是否已配置」；编辑时凭据留空表示沿用旧值，不会被清空。文件名已进 `.gitignore`。明文凭据不进会话提示词，只写地址与认证摘要。
+- **创建会话弹窗新增两个选项**：测试环境下拉与「允许修改前端代码」复选框，随 `POST /worktree` 的 `testEnvId` / `modifyFrontend` 提交，结果回显在 `promptOptions`。
+- 详情面板的描述图片支持点击放大（整屏预览、滚轮缩放、拖拽平移、多图切换、键盘 Esc/←/→/+/−/0）。
+
+设计与接口契约见 `docs/会话默认提示词与测试环境管理_设计文档_v0.4.md`、`docs/接口修改文档_会话选项与测试环境.md`。
+
 ## v0.9.5 修复（兼容 DSH 0.2.3 的路由鉴权）
 
 - 修掉 `cannot get property "connection.authentication" without inject`：v0.9.4 自定义的 `/choerodon` 准入栅栏在 0.2.3 上读取已移除的 `connection.requestRejection`，cordis 守卫抛错被包成 HTTP 500，面板整块不可用。现在路由改用宿主原生 `auth: 'required'`，由 `webserver/authorize` 统一做 Host/Origin + 凭据校验，不再自己读 `ctx.connection`。

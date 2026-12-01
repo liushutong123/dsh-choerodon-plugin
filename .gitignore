@@ -4,3 +4,5 @@ node_modules/
 *.tgz
 .DS_Store
 Thumbs.db
+# 测试环境的账号密码/token/连接串只存本地，不上库
+test-environments.json

@@ -785,8 +785,10 @@ window.__ModuleLoader__.load({
      */
     async function api(path, init) {
       const url = new URL(`choerodon${path}`, document.baseURI).href
+      // 默认按有无 body 定 GET/POST；删测试环境要 DELETE，显式传 method。
+      const method = init?.method ?? (init?.body ? 'POST' : 'GET')
       const response = await fetch(url, {
-        method: init?.body ? 'POST' : 'GET',
+        method,
         headers: init?.body ? { 'Content-Type': 'application/json' } : undefined,
         body: init?.body ? JSON.stringify(init.body) : undefined,
         credentials: 'same-origin',
@@ -1434,6 +1436,16 @@ window.__ModuleLoader__.load({
       const [people, setPeople] = useState([])
       const [peopleLoading, setPeopleLoading] = useState(false)
       const [advanceStatus, setAdvanceStatus] = useState(true)
+      // 会话选项：测试环境 + 是否改前端，拼进会话首条消息。
+      const [testEnvs, setTestEnvs] = useState([])
+      const [testEnvId, setTestEnvId] = useState('')
+      const [modifyFrontend, setModifyFrontend] = useState(false)
+
+      useEffect(() => {
+        api('/test-environments')
+          .then((data) => setTestEnvs(Array.isArray(data?.items) ? data.items : []))
+          .catch(() => setTestEnvs([]))
+      }, [])
 
       useEffect(() => {
         if (assigneeMode !== 'target' || people.length) return
@@ -1641,6 +1653,33 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { style: { marginBottom: 12 } },
+            h('div', { style: { color: TOKEN.muted, fontSize: 12, marginBottom: 6 } }, '会话选项'),
+            h(
+              'div',
+              { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8, flexWrap: 'wrap' } },
+              h('span', { style: { color: TOKEN.muted, fontSize: 12, flex: '0 0 72px' } }, '测试环境'),
+              h(Select, {
+                value: testEnvId,
+                options: testEnvs.map((env) => ({ id: env.id, name: env.name })),
+                placeholder: testEnvs.length ? '不选择（不做真实环境测试）' : '暂无环境，去「测试环境」tab 添加',
+                onChange: setTestEnvId,
+              }),
+            ),
+            h(
+              'div',
+              { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+              h('input', {
+                type: 'checkbox',
+                checked: modifyFrontend,
+                onChange: (event) => setModifyFrontend(event.target.checked),
+                style: { width: 15, height: 15, accentColor: TOKEN.accent, cursor: 'pointer' },
+              }),
+              h('span', { style: { color: TOKEN.muted, fontSize: 12 } }, '允许修改前端代码（不选则只输出接口修改文档）'),
+            ),
+          ),
+          h(
+            'div',
+            { style: { marginBottom: 12 } },
             h('div', { style: { color: TOKEN.muted, fontSize: 12, marginBottom: 6 } }, '开发方式'),
             h(
               'div',
@@ -1827,6 +1866,8 @@ window.__ModuleLoader__.load({
                     assigneeMode,
                     assignee: assigneeMode === 'target' ? assigneePick : '',
                     advanceStatus,
+                    testEnvId,
+                    modifyFrontend,
                   }),
               },
               creating ? '正在处理…' : fixed ? '开启会话' : '创建分支、上下文与会话',
@@ -1921,7 +1962,154 @@ window.__ModuleLoader__.load({
       if (diff < 7 * 86_400_000) return `${Math.floor(diff / 86_400_000)} 天前`
       return String(value).slice(0, 10)
     }
-    function DescriptionImage({ url, index }) {      const [broken, setBroken] = useState(false)
+    /**
+     * 描述图片的整屏预览：缩放、拖拽平移、多图切换。
+     * 原先缩略图只有 zoom-in 光标却没有点击处理，用户得把图下载到本地才能看细节。
+     */
+    function ImageLightbox({ images, index, onIndex, onClose }) {
+      const [zoom, setZoom] = useState(1)
+      const [offset, setOffset] = useState({ x: 0, y: 0 })
+      const [broken, setBroken] = useState(false)
+      const dragRef = useRef(null)
+      const stageRef = useRef(null)
+      const closeTimerRef = useRef(null)
+      const url = images[index]
+
+      // 换图时归零缩放与位移，否则上一张的放大状态会带到下一张。
+      useEffect(() => {
+        setZoom(1)
+        setOffset({ x: 0, y: 0 })
+        setBroken(false)
+      }, [url])
+
+      // React 的 onWheel 是 passive，preventDefault 挡不住页面跟着滚，只能原生绑定。
+      useEffect(() => {
+        const stage = stageRef.current
+        if (!stage) return undefined
+        const onWheel = (event) => {
+          event.preventDefault()
+          setZoom((value) => Math.max(0.5, Math.min(value + (event.deltaY < 0 ? 0.25 : -0.25), 6)))
+        }
+        stage.addEventListener('wheel', onWheel, { passive: false })
+        return () => stage.removeEventListener('wheel', onWheel)
+      }, [])
+
+      // Esc 关闭、左右切图、加减缩放、0 复位，键盘全覆盖，不用非得摸鼠标。
+      useEffect(() => {
+        const onKey = (event) => {
+          if (event.key === 'Escape') onClose()
+          else if (event.key === 'ArrowLeft' && images.length > 1) onIndex((index - 1 + images.length) % images.length)
+          else if (event.key === 'ArrowRight' && images.length > 1) onIndex((index + 1) % images.length)
+          else if (event.key === '+' || event.key === '=') setZoom((value) => Math.min(value + 0.25, 6))
+          else if (event.key === '-') setZoom((value) => Math.max(value - 0.25, 0.5))
+          else if (event.key === '0') { setZoom(1); setOffset({ x: 0, y: 0 }) }
+        }
+        window.addEventListener('keydown', onKey)
+        return () => window.removeEventListener('keydown', onKey)
+      }, [index, images.length, onClose, onIndex])
+
+      useEffect(() => () => clearTimeout(closeTimerRef.current), [])
+
+      const tool = (label, onClick, title) =>
+        h('button', {
+          type: 'button',
+          title,
+          onClick,
+          style: {
+            background: 'rgba(255,255,255,.12)',
+            border: '1px solid rgba(255,255,255,.28)',
+            color: '#fff',
+            borderRadius: 6,
+            padding: '4px 10px',
+            fontSize: 13,
+            cursor: 'pointer',
+            fontFamily: 'inherit',
+          },
+        }, label)
+
+      return h(
+        'div',
+        {
+          style: { position: 'fixed', inset: 0, zIndex: 1200, background: 'rgba(0,0,0,.92)', display: 'flex', flexDirection: 'column' },
+        },
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '10px 16px', color: '#fff', flexWrap: 'wrap' } },
+          h('span', { style: { fontWeight: 600, fontSize: 14 } }, `描述图片 ${index + 1} / ${images.length}`),
+          h('span', { style: { opacity: 0.7, fontSize: 12 } }, `${Math.round(zoom * 100)}%`),
+          tool('−', () => setZoom((value) => Math.max(value - 0.25, 0.5)), '缩小（-）'),
+          tool('重置', () => { setZoom(1); setOffset({ x: 0, y: 0 }) }, '复位（0）'),
+          tool('+', () => setZoom((value) => Math.min(value + 0.25, 6)), '放大（+）'),
+          tool('新标签打开 ↗', () => window.open(url, '_blank', 'noopener,noreferrer'), '用浏览器打开原图'),
+          h('span', { style: { flex: 1 } }),
+          tool('✕', onClose, '关闭（Esc）'),
+        ),
+        h(
+          'div',
+          {
+            ref: stageRef,
+            style: {
+              flex: 1,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              overflow: 'hidden',
+              cursor: zoom > 1 ? 'grab' : 'default',
+            },
+            // 单击关、双击缩放会打架：单击先记个延时，双击到了就取消它。
+            onClick: (event) => {
+              if (event.target !== event.currentTarget) return
+              clearTimeout(closeTimerRef.current)
+              closeTimerRef.current = setTimeout(onClose, 220)
+            },
+            onDoubleClick: () => {
+              clearTimeout(closeTimerRef.current)
+              setZoom((value) => (value > 1 ? 1 : 2))
+            },
+            onPointerDown: (event) => {
+              if (zoom <= 1) return
+              event.currentTarget.setPointerCapture?.(event.pointerId)
+              dragRef.current = { x: event.clientX, y: event.clientY, ox: offset.x, oy: offset.y }
+            },
+            onPointerMove: (event) => {
+              if (!dragRef.current) return
+              setOffset({
+                x: dragRef.current.ox + event.clientX - dragRef.current.x,
+                y: dragRef.current.oy + event.clientY - dragRef.current.y,
+              })
+            },
+            onPointerUp: () => { dragRef.current = null },
+          },
+          broken
+            ? h('div', { style: { color: '#fff', textAlign: 'center' } }, '图片加载失败，点上方「新标签打开」用浏览器查看')
+            : h('img', {
+                src: url,
+                alt: `描述图片 ${index + 1}`,
+                draggable: false,
+                onError: () => setBroken(true),
+                style: {
+                  maxWidth: zoom <= 1 ? '94vw' : 'none',
+                  maxHeight: zoom <= 1 ? '86vh' : 'none',
+                  transform: `translate(${offset.x}px, ${offset.y}px) scale(${zoom})`,
+                  transformOrigin: 'center center',
+                  userSelect: 'none',
+                  boxShadow: '0 8px 40px rgba(0,0,0,.6)',
+                },
+              }),
+        ),
+        images.length > 1
+          ? h(
+              'div',
+              { style: { display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 12, padding: '10px 16px', color: '#fff' } },
+              tool('← 上一张', () => onIndex((index - 1 + images.length) % images.length), '上一张（←）'),
+              tool('下一张 →', () => onIndex((index + 1) % images.length), '下一张（→）'),
+            )
+          : null,
+      )
+    }
+
+    function DescriptionImage({ url, index, onOpen }) {
+      const [broken, setBroken] = useState(false)
       return h(
         'div',
         { style: { marginTop: 8 } },
@@ -1943,10 +2131,11 @@ window.__ModuleLoader__.load({
           `描述图片 ${index + 1} ↗`,
         ),
         broken
-          ? null
+          ? h('div', { className: 'c7n-meta', style: { marginTop: 6 } }, `图片 ${index + 1} 加载失败，点上方 ↗ 用浏览器打开`)
           : h('img', {
               src: url,
-              alt: `描述图片 ${index + 1}`,
+              alt: `描述图片 ${index + 1}，点击放大`,
+              onClick: () => onOpen?.(index),
               onError: () => setBroken(true),
               style: {
                 display: 'block',
@@ -2002,6 +2191,8 @@ window.__ModuleLoader__.load({
       onOpenIssue,
       me,
     }) {
+      /** 描述图片预览的当前下标；null 表示未打开。 */
+      const [lightbox, setLightbox] = useState(null)
       const [formOpen, setFormOpen] = useState(false)
       const [repos, setRepos] = useState([])
       const [people, setPeople] = useState([])
@@ -3014,7 +3205,7 @@ window.__ModuleLoader__.load({
                     )
                   : h('div', { className: 'c7n-meta' }, '（没有描述正文）'),
                 (issue.detail.descriptionImages ?? []).map((url, index) =>
-                  h(DescriptionImage, { key: url, url, index }),
+                  h(DescriptionImage, { key: url, url, index, onOpen: setLightbox }),
                 ),
               ),
 
@@ -3053,6 +3244,14 @@ window.__ModuleLoader__.load({
                     h('div', null, `来源：${result.base}`),
                     h('div', { style: { wordBreak: 'break-all' } }, `目录：${result.path}`),
                   )
+                : null,
+              lightbox !== null && lightbox < (issue.detail.descriptionImages ?? []).length
+                ? h(ImageLightbox, {
+                    images: issue.detail.descriptionImages,
+                    index: lightbox,
+                    onIndex: setLightbox,
+                    onClose: () => setLightbox(null),
+                  })
                 : null,
             )
           : null,
@@ -3655,6 +3854,8 @@ window.__ModuleLoader__.load({
                 assigneeMode: payload.assigneeMode || 'keep',
                 assignee: payload.assignee || '',
                 advanceStatus: payload.advanceStatus !== false,
+                testEnvId: payload.testEnvId || '',
+                modifyFrontend: payload.modifyFrontend === true,
               },
             })
             setWorktree(result)
@@ -3957,6 +4158,221 @@ window.__ModuleLoader__.load({
       )
     }
 
+    // ---------- 测试环境 ----------
+
+    /** 测试环境管理：列表 + 新增/编辑 + 删除 + 连通性探测。只存本地，界面不回显明文密码。 */
+    function EnvTab() {
+      const [items, setItems] = useState(null)
+      const [error, setError] = useState('')
+      const [notice, setNotice] = useState('')
+      const [editing, setEditing] = useState(null)
+      const [busy, setBusy] = useState(false)
+      const [checking, setChecking] = useState(null)
+
+      const load = useCallback(async () => {
+        setError('')
+        try {
+          const data = await api('/test-environments')
+          setItems(Array.isArray(data?.items) ? data.items : [])
+        } catch (failure) {
+          setError(failure.message)
+        }
+      }, [])
+      useEffect(() => { load() }, [load])
+
+      const remove = useCallback(async (id) => {
+        setBusy(true)
+        setError('')
+        try {
+          await api(`/test-environments?id=${encodeURIComponent(id)}`, { method: 'DELETE' })
+          await load()
+        } catch (failure) {
+          setError(failure.message)
+        } finally {
+          setBusy(false)
+        }
+      }, [load])
+
+      const check = useCallback(async (id) => {
+        setChecking(id)
+        setNotice('')
+        try {
+          const data = await api('/test-environments/check', { body: { id } })
+          const parts = Object.entries(data?.results ?? {}).map(([key, value]) => `${key}: ${value.ok ? '通' : '不通'}（${value.detail}）`)
+          setNotice(`${data?.ok ? '全部通过' : '部分未通过'}　${parts.join('；')}`)
+        } catch (failure) {
+          setError(failure.message)
+        } finally {
+          setChecking(null)
+        }
+      }, [])
+
+      return h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } },
+          h('h2', { className: 'c7n-section-title', style: { margin: 0 } }, '测试环境'),
+          h(Button, { small: true, primary: true, onClick: () => setEditing({}) }, '新增环境'),
+        ),
+        h('p', { className: 'c7n-meta', style: { margin: 0 } },
+          '环境信息（含账号密码、数据库连接）只存本地，不上传；创建会话时可选其一做真实环境测试。'),
+        error ? h('div', { className: 'c7n-banner c7n-banner--error' }, error) : null,
+        notice ? h('div', { className: 'c7n-banner c7n-banner--ok' }, notice) : null,
+        items === null
+          ? h('div', { className: 'c7n-meta' }, '加载中…')
+          : items.length === 0
+            ? h('div', { className: 'c7n-meta' }, '还没有测试环境，点「新增环境」建一个。')
+            : h(
+                'div',
+                { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+                items.map((env) =>
+                  h(
+                    'div',
+                    { key: env.id, className: 'c7n-panel-box', style: { padding: '10px 12px' } },
+                    h(
+                      'div',
+                      { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' } },
+                      h('strong', null, env.name),
+                      h(
+                        'div',
+                        { className: 'c7n-row', style: { flexWrap: 'nowrap' } },
+                        h(Button, { small: true, ghost: true, disabled: checking === env.id, onClick: () => check(env.id) }, checking === env.id ? '检测中…' : '测试连通性'),
+                        h(Button, { small: true, ghost: true, onClick: () => setEditing(env) }, '编辑'),
+                        h(Button, { small: true, ghost: true, danger: true, disabled: busy, onClick: () => remove(env.id) }, '删除'),
+                      ),
+                    ),
+                    h('div', { className: 'c7n-meta', style: { marginTop: 4, wordBreak: 'break-all' } },
+                      `地址：${env.baseUrl}　认证：${env.authMode}${env.hasCredentials ? '（已配置凭据）' : ''}`),
+                    h('div', { className: 'c7n-meta' },
+                      `数据库：${env.database?.configured ? `${env.database.type} 已配置` : '未配置'}　Redis：${env.redis?.configured ? `${env.redis.nodes.length} 节点` : '未配置'}`),
+                  ),
+                ),
+              ),
+        editing !== null
+          ? h(EnvForm, {
+              env: editing,
+              onClose: () => setEditing(null),
+              onSaved: async () => { setEditing(null); await load() },
+              setError,
+            })
+          : null,
+      )
+    }
+
+    /** 新增/编辑环境的表单弹窗。明文密码只在提交时出现，编辑时不回显。 */
+    function EnvForm({ env, onClose, onSaved, setError }) {
+      const isEdit = Boolean(env?.id)
+      const [name, setName] = useState(env?.name ?? '')
+      const [baseUrl, setBaseUrl] = useState(env?.baseUrl ?? '')
+      const [authMode, setAuthMode] = useState(env?.authMode ?? 'none')
+      const [username, setUsername] = useState('')
+      const [password, setPassword] = useState('')
+      const [bearerToken, setBearerToken] = useState('')
+      const [dbType, setDbType] = useState(env?.database?.type && env.database.type !== 'none' ? env.database.type : 'none')
+      const [dbHost, setDbHost] = useState(env?.database?.host ?? '')
+      const [dbPort, setDbPort] = useState(String(env?.database?.port ?? ''))
+      const [dbName, setDbName] = useState(env?.database?.database ?? '')
+      const [dbUser, setDbUser] = useState('')
+      const [dbPassword, setDbPassword] = useState('')
+      const [redisNodes, setRedisNodes] = useState((env?.redis?.nodes ?? []).join(', '))
+      const [redisPassword, setRedisPassword] = useState('')
+      const [saving, setSaving] = useState(false)
+      const [localError, setLocalError] = useState('')
+
+      const submit = async () => {
+        setLocalError('')
+        if (!name.trim() || !/^https?:\/\//i.test(baseUrl.trim())) {
+          setLocalError('名称和 http(s) 地址必填')
+          return
+        }
+        const body = {
+          name: name.trim(), baseUrl: baseUrl.trim(), authMode,
+          username, password, bearerToken,
+        }
+        if (isEdit) body.id = env.id
+        if (dbType !== 'none') {
+          body.database = { type: dbType, host: dbHost.trim(), port: Number(dbPort) || 0, database: dbName.trim(), username: dbUser, password: dbPassword }
+        }
+        if (redisNodes.trim()) {
+          body.redis = { nodes: redisNodes.split(/[,，]/).map((row) => row.trim()).filter(Boolean), password: redisPassword }
+        }
+        setSaving(true)
+        try {
+          await api('/test-environments', { body })
+          await onSaved()
+        } catch (failure) {
+          setLocalError(failure.message)
+        } finally {
+          setSaving(false)
+        }
+      }
+
+      return h(
+        'div',
+        {
+          style: { position: 'fixed', inset: 0, background: BACKDROP, display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 950 },
+          onClick: (event) => { if (event.target === event.currentTarget) onClose() },
+        },
+        h(
+          'div',
+          { className: 'c7n-modal', style: { width: 560, maxHeight: '84vh', overflowY: 'auto' } },
+          h(
+            'div',
+            { className: 'c7n-modal-head' },
+            h('h2', { className: 'c7n-modal-title' }, isEdit ? '编辑测试环境' : '新增测试环境'),
+            h(Button, { onClick: onClose, small: true, ghost: true, icon: true, title: '关闭' }, '✕'),
+          ),
+          h(Row, { label: '名称' }, h('input', { className: 'c7n-input', value: name, onChange: (e) => setName(e.target.value), placeholder: '如：本地测试环境' })),
+          h(Row, { label: '测试地址' }, h('input', { className: 'c7n-input', value: baseUrl, onChange: (e) => setBaseUrl(e.target.value), placeholder: 'http://网关地址' })),
+          h(Row, { label: '认证方式' }, h(Select, {
+            value: authMode, onChange: setAuthMode,
+            options: [['none', '无认证'], ['password', '账号密码'], ['bearer', '临时 token']].map(([id, n]) => ({ id, name: n })),
+            placeholder: '选择',
+          })),
+          authMode === 'password'
+            ? h('div', null,
+                h(Row, { label: '账号' }, h('input', { className: 'c7n-input', value: username, onChange: (e) => setUsername(e.target.value) })),
+                h(Row, { label: '密码' }, h('input', { className: 'c7n-input', type: 'password', value: password, onChange: (e) => setPassword(e.target.value), placeholder: isEdit ? '不填则不修改' : '' })),
+              )
+            : null,
+          authMode === 'bearer'
+            ? h(Row, { label: 'token' }, h('input', { className: 'c7n-input', type: 'password', value: bearerToken, onChange: (e) => setBearerToken(e.target.value), placeholder: isEdit ? '不填则不修改' : '' }))
+            : null,
+          h(Row, { label: '数据库' }, h(Select, {
+            value: dbType, onChange: setDbType,
+            options: [['none', '不配置'], ['mysql', 'MySQL'], ['oracle', 'Oracle'], ['gaussdb', 'GaussDB/openGauss'], ['postgresql', 'PostgreSQL']].map(([id, n]) => ({ id, name: n })),
+            placeholder: '选择',
+          })),
+          dbType !== 'none'
+            ? h('div', null,
+                h(Row, { label: '主机:端口' },
+                  h('div', { className: 'c7n-row', style: { flexWrap: 'nowrap' } },
+                    h('input', { className: 'c7n-input', value: dbHost, onChange: (e) => setDbHost(e.target.value), placeholder: 'host' }),
+                    h('input', { className: 'c7n-input', value: dbPort, onChange: (e) => setDbPort(e.target.value), placeholder: '端口', style: { width: 90 } }),
+                  ),
+                ),
+                h(Row, { label: '库名' }, h('input', { className: 'c7n-input', value: dbName, onChange: (e) => setDbName(e.target.value) })),
+                h(Row, { label: '库账号' }, h('input', { className: 'c7n-input', value: dbUser, onChange: (e) => setDbUser(e.target.value) })),
+                h(Row, { label: '库密码' }, h('input', { className: 'c7n-input', type: 'password', value: dbPassword, onChange: (e) => setDbPassword(e.target.value), placeholder: isEdit ? '不填则不修改' : '' })),
+              )
+            : null,
+          h(Row, { label: 'Redis 节点' }, h('input', { className: 'c7n-input', value: redisNodes, onChange: (e) => setRedisNodes(e.target.value), placeholder: 'host:port，多个用逗号分隔' })),
+          redisNodes.trim()
+            ? h(Row, { label: 'Redis 密码' }, h('input', { className: 'c7n-input', type: 'password', value: redisPassword, onChange: (e) => setRedisPassword(e.target.value), placeholder: '可空' }))
+            : null,
+          localError ? h('div', { className: 'c7n-banner c7n-banner--error', style: { marginBottom: 8 } }, localError) : null,
+          h(
+            'div',
+            { className: 'c7n-row', style: { marginTop: 10 } },
+            h(Button, { primary: true, disabled: saving, onClick: submit }, saving ? '保存中…' : '保存'),
+            h(Button, { onClick: onClose }, '取消'),
+          ),
+        ),
+      )
+    }
+
     // ---------- 主面板 ----------
 
     function ChoerodonPanel() {
@@ -4034,6 +4450,7 @@ window.__ModuleLoader__.load({
         () => [
           ['access', '模型接入'],
           ['board', '任务看板'],
+          ['env', '测试环境'],
         ],
         [],
       )
@@ -4116,7 +4533,9 @@ window.__ModuleLoader__.load({
           { style: { flex: 1, minHeight: 0, overflowY: tab === 'board' ? 'hidden' : 'auto', display: 'flex', flexDirection: 'column', paddingBottom: 16 } },
           tab === 'access'
             ? h(AccessTab, { state, refresh, setError, setNotice, busy, setBusy })
-            : h(BoardTab, { state, setError, setNotice, pendingIssue, onPendingHandled: () => setPendingIssue(null) }),
+            : tab === 'env'
+              ? h(EnvTab)
+              : h(BoardTab, { state, setError, setNotice, pendingIssue, onPendingHandled: () => setPendingIssue(null) }),
         ),
         // 新任务弹窗：完整列表在这里滚，点一条就关弹窗、开详情。
         noticeOpen

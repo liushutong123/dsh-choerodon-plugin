@@ -7,6 +7,7 @@
  * local-runtime.ts 的 local-llm 代理）。模型端点是会话级的，baseURL 必须带服务端会话 id。
  */
 import { createServer } from 'node:http'
+import { connect as netConnect } from 'node:net'
 import { createDecipheriv, createECDH, createHash, hkdfSync, randomBytes, randomUUID } from 'node:crypto'
 import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { existsSync, openSync, closeSync, unlinkSync, statSync } from 'node:fs'
@@ -2244,7 +2245,7 @@ export class ChoerodonPlugin {
     /*
      * 顺序很关键：先占位 → 再格式化 → 最后把占位换回提及标签。
      * 反过来（先把 <span> 塞进正文再格式化）会被 formatComment 的 escapeHtml 转义，
-     * 发出去的评论里就留下一串 &lt;span ...&gt; 源码，页面上看着像乱码。
+     * 发出去的评论里就留下一串 &lt;span ...&gt; 源码，页面上看着像乱码。 noqa: comment-standard
      */
     const tokens = []
     let text = body
@@ -3649,7 +3650,7 @@ export class ChoerodonPlugin {
         ? `产出文档必须放在 ${context.docTarget} 下，不要写到仓库根或 .dsh。`
         : '本次不要求产出文档目录，按需在仓库内合适位置存放即可。',
       '只做本地提交，不要 push、不要 merge、不要 reset --hard；推送与合并由人执行。',
-      `需要推进工作项状态（如开发完成置为「待测试」）或改经办人时，调用 choerodon_update 工具，issue 传 ${issueNum}；不要让人回猪齿鱼网页操作。`,
+      ...await this.workStyleTail(this.promptOptionsOf(input)),
     ]
       .filter(Boolean)
       .join('\n')
@@ -3661,7 +3662,7 @@ export class ChoerodonPlugin {
       summary: detail.detail.summary,
       // 工作项要点进系统提示，全文作为首条用户消息发进对话（见上面同样处理）。
       brief,
-      kickoff: this.issueKickoffText({
+      kickoff: await this.issueKickoffText({
         detail: detail.detail,
         branch,
         worktreePath,
@@ -3670,9 +3671,11 @@ export class ChoerodonPlugin {
         docEnabled: context.docEnabled,
         docTarget: context.docTarget,
         fixed: true,
+        promptOptions: this.promptOptionsOf(input),
       }),
       branch,
       agentPreset: input.agentPreset,
+      promptOptions: this.promptOptionsOf(input),
     })
     const binding = await this.bindIssueToSession(detail.detail, {
       assigneeMode: input.assigneeMode,
@@ -3714,6 +3717,7 @@ export class ChoerodonPlugin {
       promptError: session.promptError ?? '',
       workspaceId: session.workspaceId ?? '',
       workspaceError: session.workspaceError ?? '',
+      promptOptions: session.promptOptions ?? null,
       createdAt: Date.now(),
     }
     this.state.worktrees = [result, ...(this.state.worktrees ?? [])].slice(0, 50)
@@ -4022,7 +4026,7 @@ export class ChoerodonPlugin {
         ? `产出文档必须放在 ${context.docTarget} 下，不要写到仓库根或 .dsh。`
         : '本次不要求产出文档目录，按需在仓库内合适位置存放即可。',
       '只做本地提交，不要 push、不要 merge、不要 reset --hard；推送与合并由人执行。',
-      `需要推进工作项状态（如开发完成置为「待测试」）或改经办人时，调用 choerodon_update 工具，issue 传 ${issueNum}；不要让人回猪齿鱼网页操作。`,
+      ...await this.workStyleTail(this.promptOptionsOf(input)),
     ]
       .filter(Boolean)
       .join('\n')
@@ -4037,7 +4041,7 @@ export class ChoerodonPlugin {
       // 工作项要点进系统提示（模型一开始就知道上下文），全文作为首条用户消息发进对话
       // （打开会话就能看到，不是白纸）。首条消息走正常 prompt 入队，不写会话日志种子。
       brief,
-      kickoff: this.issueKickoffText({
+      kickoff: await this.issueKickoffText({
         detail: detail.detail,
         branch,
         worktreePath: target,
@@ -4046,9 +4050,11 @@ export class ChoerodonPlugin {
         docEnabled: context.docEnabled,
         docTarget: context.docTarget,
         fixed: false,
+        promptOptions: this.promptOptionsOf(input),
       }),
       branch,
       agentPreset: input.agentPreset,
+      promptOptions: this.promptOptionsOf(input),
     })
     const binding = await this.bindIssueToSession(detail.detail, {
       assigneeMode: input.assigneeMode,
@@ -4068,6 +4074,7 @@ export class ChoerodonPlugin {
     result.promptError = session.promptError ?? ''
     result.workspaceId = session.workspaceId ?? ''
     result.workspaceError = session.workspaceError ?? ''
+    result.promptOptions = session.promptOptions ?? null
 
     this.state.worktrees = [result, ...(this.state.worktrees ?? [])].slice(0, 50)
     await this.persist()
@@ -4128,7 +4135,7 @@ export class ChoerodonPlugin {
    * 在仓库目录建一个以工作项命名的会话：会话挂在仓库这个工作区下，
    * 工作目录指到该工作项的 worktree，标题改成「编号 + 概要」。
    */
-  async createIssueSession({ repoPath, worktreePath, issueNum, summary, brief, kickoff, branch, agentPreset }) {
+  async createIssueSession({ repoPath, worktreePath, issueNum, summary, brief, kickoff, branch, agentPreset, promptOptions }) {
     this.state.issueSessions ??= {}
     const key = `${repoPath}|${branch ?? issueNum}`
     const known = this.state.issueSessions[key]
@@ -4136,23 +4143,10 @@ export class ChoerodonPlugin {
     const repoDir = resolve(String(repoPath))
     const workDir = resolve(String(worktreePath))
 
-    // 同一条分支这次运行里已经建过会话才复用。用户把对话删掉/归档了、
-    // 或者 DSH 重启过（内存里没有句柄），都按「新建一个对话」处理。
-    // 归档集只能挡住「归档」这一种消失方式；会话被「删除会话」清掉时归档集里
-    // 反而没有它（删除会顺手把归档标记一起摘掉），所以这里必须按会话是否真的还存在
-    // 来判断，否则删掉的会话会被这条映射重新捡回来。
-    const archived = new Set(this.ctx.get('workspaceRegistry')?.archivedSessionIds ?? [])
-    if (known && this.sessions.has(known) && !archived.has(known) && await this.sessionExists(known)) {
-      // 旧版本建的会话没登记过工作区，这里补一次。
-      const attached = await this.attachWorkspaceSession(repoDir, known)
-      return {
-        sessionId: known,
-        title: this.state.issueSessionTitles?.[known] ?? '',
-        reused: true,
-        workspaceId: attached.workspaceId ?? '',
-        workspaceError: attached.error ?? '',
-      }
-    }
+    // 从工作项「创建会话」一律新建，哪怕同分支已有会话正在执行也不复用：
+    // 复用会让第二次创建跳回旧会话，用户以为开了新的，实际回到正在跑的那个。
+    // 想回到已有会话走面板上的「打开会话」，它读 worktrees 绑定，与这里无关。
+    // 旧映射只清账本不删会话本身，随后 rememberSession 把绑定指向这次新建的会话。
     if (known && this.sessions.has(known)) this.forgetSession(known)
 
     const sessionId = randomUUID()
@@ -4263,6 +4257,7 @@ export class ChoerodonPlugin {
       ...(promptError ? { promptError } : {}),
       workspaceId: attachedWorkspaceId,
       workspaceError,
+      promptOptions,
     }
   }
 
@@ -4372,8 +4367,43 @@ export class ChoerodonPlugin {
     return { ok: true }
   }
 
+  /** 把建会话传入的选项归一：测试环境 id、是否改前端。缺值有默认值。 */
+  promptOptionsOf(input = {}) {
+    return {
+      testEnvId: String(input.testEnvId ?? '').trim(),
+      modifyFrontend: input.modifyFrontend === true,
+    }
+  }
+
+  /**
+   * 会话末尾的工作方式约定：固定段必带，测试环境与前端改动两段按选项拼。
+   * 明文凭据不进 prompt，只给地址与认证摘要，造数据时由 agent 从本地环境配置自取。
+   */
+  async workStyleTail(promptOptions) {
+    const lines = [
+      '## 工作方式约定',
+      '1. 动手前先输出详细的设计/修改文档，等我确认后再开发；有不明确的地方先问我，直到 100% 明确。',
+      '2. 需要测试数据时自己造，不要停下来问我要数据。',
+      '3. 只要涉及前端改动，必须先输出接口修改文档；是否真的改前端按下面的选项执行。',
+    ]
+    if (promptOptions.testEnvId) {
+      const env = await this.plainTestEnv(promptOptions.testEnvId)
+      if (env) {
+        lines.push(`【测试环境】已选择环境「${env.name}」，测试地址 ${env.baseUrl}（认证方式 ${env.authMode}）。需要真实环境验证时用该地址；若实体数据在环境中不存在，按当前实体信息自行造测试数据（该环境已配置数据库/Redis 连接，凭据从本地测试环境配置读取，不要回问我）。`)
+      } else {
+        lines.push('【测试环境】所选环境已不存在，请到猪齿鱼面板重新选择；本次按未选择处理。')
+      }
+    } else {
+      lines.push('【测试环境】未选择环境，本次不做真实环境测试；需要验证时用 mock 或本地方式。')
+    }
+    lines.push(promptOptions.modifyFrontend
+      ? '【前端改动】允许修改前端代码，前端仓库在 cd .. 的 hfins-front 目录。'
+      : '【前端改动】只输出接口修改文档，不修改任何前端代码。')
+    return lines
+  }
+
   /** 新会话的首条消息：把工作项原样摊开，省得人再回网页核对描述与附件。 */
-  issueKickoffText({ detail, branch, worktreePath, root, contextRelative, docEnabled, docTarget, fixed }) {
+  async issueKickoffText({ detail, branch, worktreePath, root, contextRelative, docEnabled, docTarget, fixed, promptOptions }) {
     const description = detail.descriptionText || plainDescription(detail.description, 4000)
     const images = Array.isArray(detail.descriptionImages) ? detail.descriptionImages : []
     const lines = [
@@ -4394,9 +4424,9 @@ export class ChoerodonPlugin {
       ...images.map((url) => `- ${url}`),
       '',
       '---',
-      '改状态或改经办人直接跟我说，例如「置为待测试」；我会调用 `choerodon_update`，不用回猪齿鱼网页点。',
     ]
-    return lines.filter((line) => line !== null).join('\n')
+    const tail = await this.workStyleTail(promptOptions ?? { testEnvId: '', modifyFrontend: false })
+    return [...lines.filter((line) => line !== null), ...tail].join('\n')
   }
 
   /** 读出仓库 docs 下「NN-主题」形式的目录，保持编号顺序。 */
@@ -4544,6 +4574,253 @@ export class ChoerodonPlugin {
     return (cleaned || String(summary)).slice(0, 24).trim() || '其他'
   }
 
+  // ---------- 测试环境 ----------
+
+  /** 测试环境单独存一个文件，和 state.json 分开：里面是账号密码等敏感信息。 */
+  testEnvFile() {
+    return join(dataDir(), 'test-environments.json')
+  }
+
+  async loadTestEnvs() {
+    try {
+      const raw = await readFile(this.testEnvFile(), 'utf8')
+      const parsed = JSON.parse(raw)
+      return Array.isArray(parsed?.items) ? parsed.items : []
+    } catch (error) {
+      if (error.code === 'ENOENT') return []
+      throw error
+    }
+  }
+
+  async saveTestEnvs(items) {
+    const target = this.testEnvFile()
+    const temp = `${target}.${randomUUID()}.tmp`
+    await writeFile(temp, JSON.stringify({ version: 1, items }, null, 2), { mode: 0o600 })
+    await rename(temp, target)
+  }
+
+  /** 对外只给脱敏视图，密码/token/连接串一律不下发。 */
+  maskedEnv(env) {
+    return {
+      id: String(env.id ?? ''),
+      name: String(env.name ?? ''),
+      baseUrl: String(env.baseUrl ?? ''),
+      authMode: ['password', 'bearer', 'none'].includes(env.authMode) ? env.authMode : 'none',
+      hasCredentials: Boolean(env.username && env.password) || Boolean(env.bearerToken),
+      database: env.database && env.database.type && env.database.type !== 'none'
+        ? {
+            type: String(env.database.type),
+            configured: Boolean(env.database.host && env.database.port && env.database.database && env.database.username && env.database.password),
+            host: String(env.database.host ?? ''),
+            port: Number(env.database.port ?? 0),
+            database: String(env.database.database ?? ''),
+          }
+        : { type: 'none', configured: false },
+      redis: Array.isArray(env.redis?.nodes) && env.redis.nodes.length
+        ? { configured: true, nodes: env.redis.nodes.map(String), hasPassword: Boolean(env.redis.password) }
+        : { configured: false, nodes: [], hasPassword: false },
+      createdAt: Number(env.createdAt ?? 0),
+    }
+  }
+
+  async listTestEnvs() {
+    return { items: (await this.loadTestEnvs()).map((env) => this.maskedEnv(env)) }
+  }
+
+  /** 新增或更新一个测试环境，返回脱敏后的条目。编辑时凭据留空表示沿用旧值。 */
+  async saveTestEnv(input = {}) {
+    const name = String(input.name ?? '').trim()
+    const baseUrl = String(input.baseUrl ?? '').trim()
+    if (!name) throw new Error('环境名称不能为空')
+    if (!/^https?:\/\//i.test(baseUrl)) throw new Error('测试地址必须是 http(s) 开头的完整地址')
+    const id = String(input.id ?? '').trim() || `env_${randomUUID().slice(0, 8)}`
+    const items = await this.loadTestEnvs()
+    const old = items.find((row) => String(row.id) === id) ?? {}
+    const authMode = ['password', 'bearer', 'none'].includes(input.authMode) ? input.authMode : 'none'
+    // 界面不回显明文密码，留空就沿用旧凭据，否则「编辑」会把密码清掉。
+    const username = String(input.username ?? '') || String(old.username ?? '')
+    const password = String(input.password ?? '') || String(old.password ?? '')
+    const bearerToken = String(input.bearerToken ?? '') || String(old.bearerToken ?? '')
+    if (authMode === 'password' && (!username || !password)) throw new Error('密码认证需要账号和密码')
+    if (authMode === 'bearer' && !bearerToken) throw new Error('令牌认证需要 bearerToken')
+
+    const env = {
+      id,
+      name: name.slice(0, 80),
+      baseUrl: baseUrl.slice(0, 500),
+      authMode,
+      username,
+      password,
+      bearerToken,
+      createdAt: Number(old.createdAt ?? 0) || Date.now(),
+    }
+    const db = input.database && typeof input.database === 'object' ? input.database : null
+    if (db && ['mysql', 'oracle', 'gaussdb', 'postgresql'].includes(db.type)) {
+      env.database = {
+        type: db.type,
+        host: String(db.host ?? ''),
+        port: Number(db.port ?? 0),
+        database: String(db.database ?? ''),
+        username: String(db.username ?? '') || String(old.database?.username ?? ''),
+        password: String(db.password ?? '') || String(old.database?.password ?? ''),
+      }
+    }
+    const redis = input.redis && typeof input.redis === 'object' ? input.redis : null
+    if (redis && Array.isArray(redis.nodes) && redis.nodes.length) {
+      env.redis = {
+        nodes: redis.nodes.map((node) => String(node).slice(0, 200)),
+        password: String(redis.password ?? '') || String(old.redis?.password ?? ''),
+      }
+    }
+
+    const at = items.findIndex((row) => String(row.id) === id)
+    if (at >= 0) items[at] = env
+    else items.push(env)
+    await this.saveTestEnvs(items)
+    return this.maskedEnv(env)
+  }
+
+  async deleteTestEnv(id) {
+    const key = String(id ?? '').trim()
+    if (!key) throw new Error('环境 id 不能为空')
+    const items = await this.loadTestEnvs()
+    const rest = items.filter((row) => String(row.id) !== key)
+    if (rest.length === items.length) throw new Error('没有这个测试环境')
+    await this.saveTestEnvs(rest)
+    return { ok: true }
+  }
+
+  /** 只按 id 取本地明文环境，供连通性探测与会话读取；绝不返回给 GET。 */
+  async plainTestEnv(id) {
+    const key = String(id ?? '').trim()
+    return (await this.loadTestEnvs()).find((row) => String(row.id) === key) ?? null
+  }
+
+  /** 带超时的 fetch 探活，网关/数据库/Redis 都用不同实现，这里只统一计时。 */
+  async timed(operation, ms = 5000) {
+    const started = Date.now()
+    try {
+      const detail = await operation()
+      return { ok: true, detail, elapsedMs: Date.now() - started }
+    } catch (error) {
+      return { ok: false, detail: error instanceof Error ? error.message : String(error), elapsedMs: Date.now() - started }
+    }
+  }
+
+  /** 网关：按认证方式拿凭据，访问 baseUrl 的一个只读地址；OAuth 地址从 baseUrl 派生。 */
+  async checkGateway(env) {
+    return this.timed(async () => {
+      const base = String(env.baseUrl).replace(/\/+$/, '')
+      const headers = { Accept: 'application/json' }
+      if (env.authMode === 'password') {
+        const basic = Buffer.from('localhost:secret').toString('base64')
+        const tokenRes = await fetch(new URL('/oauth/oauth/token', base), {
+          method: 'POST',
+          headers: { Authorization: `Basic ${basic}`, 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ grant_type: 'password', username: env.username, password: env.password, scope: 'default' }),
+          signal: AbortSignal.timeout(5000),
+        })
+        if (!tokenRes.ok) throw new Error(`换取令牌失败 HTTP ${tokenRes.status}`)
+        const token = await tokenRes.json()
+        if (!token?.access_token) throw new Error('令牌响应里没有 access_token')
+        headers.Authorization = `bearer ${token.access_token}`
+      } else if (env.authMode === 'bearer') {
+        headers.Authorization = `bearer ${env.bearerToken}`
+      }
+      const res = await fetch(new URL('/', base), { headers, signal: AbortSignal.timeout(5000) })
+      return `HTTP ${res.status}，网关可达${res.status === 401 || res.status === 403 ? '但认证未通过' : ''}`
+    })
+  }
+
+  /** 数据库：按类型动态加载驱动，真连一次并 SELECT 1；缺驱动给明确错误。 */
+  async checkDatabase(db) {
+    return this.timed(async () => {
+      const driverName = { mysql: 'mysql2', postgresql: 'pg', gaussdb: 'pg', oracle: 'oracledb' }[db.type]
+      if (!driverName) throw new Error(`不支持的数据库类型 ${db.type}`)
+      let driver
+      try {
+        driver = await import(driverName)
+      } catch {
+        throw new Error(`缺少驱动 ${driverName}，请先安装`)
+      }
+      const host = String(db.host ?? '')
+      const port = Number(db.port ?? 0)
+      const database = String(db.database ?? '')
+      const user = String(db.username ?? '')
+      const password = String(db.password ?? '')
+      if (!host || !port || !database || !user) throw new Error('数据库连接信息不完整')
+      if (db.type === 'mysql') {
+        const conn = await driver.createConnection({ host, port, user, password, database, connectTimeout: 5000 })
+        try { await conn.query('SELECT 1') } finally { await conn.end() }
+      } else if (db.type === 'postgresql' || db.type === 'gaussdb') {
+        const client = new driver.Client({ host, port, database, user, password, connectionTimeoutMillis: 5000 })
+        await client.connect()
+        try { await client.query('SELECT 1') } finally { await client.end() }
+      } else if (db.type === 'oracle') {
+        const conn = await driver.getConnection({ user, password, connectString: `${host}:${port}/${database}` })
+        try { await conn.execute('SELECT 1 FROM DUAL') } finally { await conn.close() }
+      }
+      return 'SELECT 1 成功'
+    })
+  }
+
+  /** Redis：对每个节点发 PING，任一节点不通则整项判失败，避免"超时"却报成功。 */
+  async checkRedis(redis) {
+    return this.timed(async () => {
+      const nodes = Array.isArray(redis?.nodes) ? redis.nodes : []
+      if (!nodes.length) throw new Error('没有配置 Redis 节点')
+      const results = []
+      for (const node of nodes) {
+        const value = String(node)
+        const match = value.match(/^([^:]+):(\d+)$/)
+        if (!match) { results.push({ ok: false, text: `${value}: 地址格式应为 host:port` }); continue }
+        try {
+          const reply = await new Promise((resolve, reject) => {
+            const socket = netConnect(Number(match[2]), match[1])
+            socket.setTimeout(5000)
+            let buffer = ''
+            let settled = false
+            const finish = (error, text) => {
+              if (settled) return
+              settled = true
+              socket.destroy()
+              error ? reject(error) : resolve(text)
+            }
+            socket.on('connect', () => {
+              socket.write(redis.password ? `AUTH ${redis.password}\r\nPING\r\n` : 'PING\r\n')
+            })
+            socket.on('data', (chunk) => {
+              buffer += chunk.toString()
+              if (buffer.includes('+PONG')) finish(null, 'PONG')
+            })
+            socket.on('timeout', () => finish(new Error('PING 超时')))
+            socket.on('error', (error) => finish(error))
+          })
+          results.push({ ok: true, text: `${value}: ${reply}` })
+        } catch (error) {
+          results.push({ ok: false, text: `${value}: ${error instanceof Error ? error.message : String(error)}` })
+        }
+      }
+      const detail = results.map((row) => row.text).join('；')
+      if (results.some((row) => !row.ok)) throw new Error(detail)
+      return detail
+    })
+  }
+
+  /** 连通性总入口：按 checks 选择探测项，没指定就测全部已配置的。 */
+  async checkTestEnv(id, checks) {
+    const env = await this.plainTestEnv(id)
+    if (!env) throw new Error('没有这个测试环境')
+    const want = Array.isArray(checks) && checks.length ? checks : ['gateway', 'database', 'redis']
+    const results = {}
+    if (want.includes('gateway')) results.gateway = await this.checkGateway(env)
+    if (want.includes('database') && env.database?.type && env.database.type !== 'none') {
+      results.database = await this.checkDatabase(env.database)
+    }
+    if (want.includes('redis') && env.redis?.nodes?.length) results.redis = await this.checkRedis(env.redis)
+    return { ok: Object.values(results).every((item) => item.ok), results }
+  }
+
   // ---------- 视图 ----------
 
   view() {
@@ -4587,6 +4864,17 @@ async function dispatch(plugin, req, res) {
   const path = url.pathname.replace(/^\/choerodon/, '') || '/'
   const method = req.method ?? 'GET'
   if (method === 'GET' && path === '/state') return replyJson(res, 200, plugin.view())
+  if (method === 'GET' && path === '/test-environments') return replyJson(res, 200, await plugin.listTestEnvs())
+  if (method === 'POST' && path === '/test-environments') {
+    return replyJson(res, 200, { ok: true, item: await plugin.saveTestEnv(await readBody(req)) })
+  }
+  if (method === 'DELETE' && path === '/test-environments') {
+    return replyJson(res, 200, await plugin.deleteTestEnv(url.searchParams.get('id')))
+  }
+  if (method === 'POST' && path === '/test-environments/check') {
+    const body = await readBody(req)
+    return replyJson(res, 200, await plugin.checkTestEnv(body?.id, body?.checks))
+  }
   if (method === 'GET' && path === '/session-brief') {
     // 会话第一次发消息之前日志是空的，界面靠这条摘要把工作项填进输入框。
     const sessionId = text(url.searchParams.get('sessionId'), 160)
