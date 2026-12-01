@@ -297,9 +297,20 @@ function text(value, max = 512) {
   return typeof value === 'string' ? value.slice(0, max) : ''
 }
 
+/** 锚文本：描述里的外链要留成 Markdown 链接，只留标题会把地址吃掉。 */
+function anchorText(href, label) {
+  const url = String(href ?? '').trim()
+  const caption = String(label ?? '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
+  if (!/^https?:\/\//i.test(url)) return caption
+  if (!caption || caption === url) return url
+  return `[${caption}](${url})`
+}
+
 /**
  * 猪齿鱼的工作项描述是富文本：段落、`<br>`、图片都在 HTML 里。
  * 系统和会话只吃纯文本，这里把块级标签折成换行，图片折成标题行，再去标签解实体。
+ * 链接先折成 `[标题](地址)`：猪齿鱼把设计书、Figma 这类链接只存在 href 上，
+ * 直接去标签会让会话里只剩标题、拿不到地址。
  *
  * <p>正文里可能夹着<b>真标签</b>（旧的 @ 提及写法把 {@code <span>} 当文本存了下来），
  * 所以解完实体后若又冒出标签，要再折一轮；连续两轮仍不变才算收敛，避免无限递归。</p>
@@ -310,6 +321,8 @@ function plainDescription(raw, max = 4000) {
   let current = html
   for (let round = 0; round < 3; round++) {
     const folded = current
+      .replace(/<a\b[^>]*\bhref\s*=\s*"([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi, (_all, href, label) => anchorText(href, label))
+      .replace(/<a\b[^>]*\bhref\s*=\s*'([^']*)'[^>]*>([\s\S]*?)<\/a>/gi, (_all, href, label) => anchorText(href, label))
       .replace(/<figure[^>]*>[\s\S]*?<\/figure>/gi, '\n')
       .replace(/<img[^>]*>/gi, '\n')
       .replace(/<br\s*\/?>/gi, '\n')
@@ -332,6 +345,25 @@ function plainDescription(raw, max = 4000) {
     current = text
   }
   return current.slice(0, max)
+}
+
+/**
+ * 描述里的外链：设计书、Figma、附件都只存在 href 上。
+ * 正文有 8000 字截断，链接排在长段落后头会被砍掉，所以单独抽一份完整清单给会话。
+ * href 里的 `&` 在 HTML 源码中是 `&amp;`，不解回来会得到一个打不开的地址。
+ */
+function descriptionLinks(raw, limit = 20) {
+  const html = String(raw ?? '')
+  const links = []
+  for (const match of html.matchAll(/<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
+    const url = match[1].trim().replace(/&amp;/g, '&')
+    if (!/^https?:\/\//i.test(url)) continue
+    if (links.some((row) => row.url === url)) continue
+    const label = match[2].replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim() || url
+    links.push({ url, label })
+    if (links.length >= limit) break
+  }
+  return links
 }
 
 /** 描述里的图片地址：客户端渲染缩略图、会话首条消息里给链接。 */
@@ -1775,6 +1807,7 @@ export class ChoerodonPlugin {
       ...workItemSummary({ ...raw, issueId: raw?.issueId ?? id, statusMapVO: raw?.statusVO ?? raw?.statusMapVO }),
       description: text(raw?.description, 8000),
       descriptionImages: descriptionImages(raw?.description),
+      descriptionLinks: descriptionLinks(raw?.description),
       descriptionText: plainDescription(raw?.description, 8000),
       version: Number(raw?.objectVersionNumber ?? -1),
       typeId: String(raw?.issueTypeId ?? ''),
@@ -3641,9 +3674,11 @@ export class ChoerodonPlugin {
     })
 
     const description = detail.detail.descriptionText || plainDescription(detail.detail.description, 2000)
+    const linkLines = this.descriptionLinkLines(detail.detail)
     const brief = [
       `本次任务来自猪齿鱼工作项 ${issueNum}：${detail.detail.summary}`,
       description ? `工作项描述：\n${description}` : '',
+      ...(linkLines.length ? ['描述里的链接：', ...linkLines] : []),
       `固定分支模式：直接在 ${branch} 上开发，工作目录 ${worktreePath}，不新建分支、不建 worktree。`,
       `主仓库 ${root}，完整上下文见 ${context.contextRelative}。`,
       context.docEnabled
@@ -4017,9 +4052,11 @@ export class ChoerodonPlugin {
 
     // 会话在 worktree 里干活，读不到主仓库的 .dsh，这里给一份精简要点注入系统提示。
     const description = detail.detail.descriptionText || plainDescription(detail.detail.description, 2000)
+    const linkLines = this.descriptionLinkLines(detail.detail)
     const brief = [
       `本次任务来自猪齿鱼工作项 ${issueNum}：${detail.detail.summary}`,
       description ? `工作项描述：\n${description}` : '',
+      ...(linkLines.length ? ['描述里的链接：', ...linkLines] : []),
       `分支 ${branch}${reused ? '（复用已有分支）' : ''}，来源 ${base}${preparedRef?.commit ? `（${preparedRef.commit}）` : ''}，工作目录 ${target}。`,
       `主仓库 ${root}，完整上下文见 ${context.contextRelative}。`,
       context.docEnabled
@@ -4402,10 +4439,20 @@ export class ChoerodonPlugin {
     return lines
   }
 
+  /**
+   * 描述里的外链折成提示行，给会话首条消息和系统提示共用。
+   * 正文有 2000 / 4000 字截断，链接常排在长段落后头被砍掉，这里单独铺一份。
+   */
+  descriptionLinkLines(detail) {
+    const links = Array.isArray(detail?.descriptionLinks) ? detail.descriptionLinks : []
+    return links.map((row) => `- ${row.label}：${row.url}`)
+  }
+
   /** 新会话的首条消息：把工作项原样摊开，省得人再回网页核对描述与附件。 */
   async issueKickoffText({ detail, branch, worktreePath, root, contextRelative, docEnabled, docTarget, fixed, promptOptions }) {
     const description = detail.descriptionText || plainDescription(detail.description, 4000)
     const images = Array.isArray(detail.descriptionImages) ? detail.descriptionImages : []
+    const linkLines = this.descriptionLinkLines(detail)
     const lines = [
       `# ${detail.num} ${detail.summary}`,
       '',
@@ -4420,6 +4467,8 @@ export class ChoerodonPlugin {
       '',
       description ? '## 描述' : null,
       description || null,
+      linkLines.length ? '\n## 描述里的链接（设计书等，正文截断时以这里为准）' : null,
+      ...linkLines,
       images.length ? '\n## 描述里的图片' : null,
       ...images.map((url) => `- ${url}`),
       '',
