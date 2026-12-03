@@ -10,7 +10,7 @@ import { createServer } from 'node:http'
 import { connect as netConnect } from 'node:net'
 import { createDecipheriv, createECDH, createHash, hkdfSync, randomBytes, randomUUID } from 'node:crypto'
 import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
-import { existsSync, openSync, closeSync, unlinkSync, statSync } from 'node:fs'
+import { existsSync, openSync, closeSync, unlinkSync, statSync, appendFileSync, writeFileSync } from 'node:fs'
 import { hostname, homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { execFile } from 'node:child_process'
@@ -79,7 +79,7 @@ const BASELINE_VERSION = 2
  * 所以写 1.0.0；这里的展示名沿用发布口径的 1.0.0.RELEASE，两边不一致是有意的，
  * 不要「顺手对齐」成一个。</p>
  */
-const HOST_VERSION = '1.0.0.RELEASE'
+const HOST_VERSION = '1.1.0.RELEASE'
 
 function statusRank(status) {
   const index = STATUS_RANK.indexOf(status.name)
@@ -2410,10 +2410,19 @@ export class ChoerodonPlugin {
   /** 建单/复制用的表单默认值：类型、优先级、经办人。 */
   async createMeta() {
     const [types, priorities] = await Promise.all([this.issueTypes(), this.priorities()])
+    // 史诗列表是可选项：平台这套接口偶尔抽风，取不到就让弹窗只显示「不挂史诗」，
+    // 不能因为它把整个新建表单打挂。
+    let epics = []
+    try {
+      epics = await this.epicCatalog()
+    } catch {
+      epics = []
+    }
     const me = this.state.user
     return {
       types,
       priorities,
+      epics,
       defaultType: types.find((row) => row.typeCode === 'sub_task') ?? types[0] ?? null,
       defaultPriority: priorities.find((row) => row.isDefault) ?? priorities[0] ?? null,
       me: me ? { id: String(me.id), name: `${me.realName ?? ''}（${me.loginName ?? me.id}）` } : null,
@@ -2800,6 +2809,7 @@ export class ChoerodonPlugin {
         estimatedEnd: '',
         types: meta.types,
         priorities: meta.priorities,
+        epics: meta.epics,
       }
     }
     const sourceId = await this.resolveIssueId(copyFrom)
@@ -2823,6 +2833,7 @@ export class ChoerodonPlugin {
       estimatedEnd: source.detail.estimatedEnd,
       types: meta.types,
       priorities: meta.priorities,
+      epics: meta.epics,
     }
   }
 
@@ -3327,10 +3338,25 @@ export class ChoerodonPlugin {
     const rows = await this.myIssues(100, 'lastUpdateDate,desc', 0)
     const fresh = rows.filter((row) => row.id && !seen.has(row.id))
     if (options.acknowledge === true) {
+      // 「全部已知」要真的一键清干净：旧写法只把这一页的 100 条并进基线，
+      // 而 fresh 是按「最近更新」取样出来的，只要还有没进基线的单，下一次轮询又会报出来，
+      // 横幅就永远清不掉。这里把每一条 fresh 逐个确认，并多翻两页兜住翻页期间的浮上来。
+      const known = new Set([...baseline.ids, ...rows.map((row) => row.id)])
+      for (const row of fresh) if (row.id) known.add(row.id)
+      for (let page = 1; page <= 2; page += 1) {
+        const more = await this.myIssues(100, 'lastUpdateDate,desc', page)
+        if (!more.length) break
+        let added = 0
+        for (const row of more) {
+          if (row.id && !known.has(row.id)) { known.add(row.id); added += 1 }
+        }
+        // 这一页全是已知的就说明已经翻到更早的存量了，不用再往下。
+        if (added === 0) break
+      }
       this.state.taskBaseline = {
         v: BASELINE_VERSION,
         key,
-        ids: [...new Set([...baseline.ids, ...rows.map((row) => row.id)])].slice(0, 1000),
+        ids: [...known].slice(0, 5000),
         at: Date.now(),
       }
       await this.persist()
@@ -5125,6 +5151,31 @@ async function dispatch(plugin, req, res) {
     res.end(data)
     return
   }
+  // 直接在本机打开导出的 Excel（默认程序通常是 Excel/WPS），改完存盘就是原文件；reveal 只打开所在文件夹。
+  if (method === 'POST' && (path === '/companion/export/open' || path === '/companion/export/reveal')) {
+    const reveal = path.endsWith('/reveal')
+    const body = await readBody(req)
+    const name = text(body?.name, 200)
+    if (!/^[^\\/:*?"<>|\r\n]{1,160}\.xlsx$/i.test(name)) {
+      return replyJson(res, 400, { message: '文件名不合法' })
+    }
+    const full = join(companionExportDir(), name)
+    if (!existsSync(full)) return replyJson(res, 404, { message: '文件不在了，重新导出一份' })
+    let via = ''
+    try {
+      via = await openWithShell(full, reveal, (entry) => appendOpenLog({ reveal, path: full, ...entry }))
+      appendOpenLog({ reveal, via, path: full, electron: Boolean(process.versions?.electron) })
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      appendOpenLog({ reveal, error: reason, path: full, electron: Boolean(process.versions?.electron) })
+      return replyJson(res, 500, {
+        message: `打不开（${reason}）；路径是 ${reveal ? dirname(full) : full}，可以先「下载」或用资源管理器打开这个目录`,
+        folder: dirname(full),
+        path: full,
+      })
+    }
+    return replyJson(res, 200, { ok: true, via, path: full, folder: dirname(full) })
+  }
   if (method === 'POST' && path === '/companion/chat') {
     // 一次 POST 换一条 SSE 事件流：增量、工具调用、报错都即时推给面板。
     const body = await readBody(req)
@@ -5760,6 +5811,151 @@ const IMAGE_MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'ima
 
 function companionExportDir() {
   return join(dataDir(), 'exports')
+}
+
+/**
+ * 用系统默认程序打开一个本地文件（Windows 上通常就是 Excel/WPS），或打开它所在的文件夹。
+ * 优先走 Electron 的 shell.openPath（桌面版最稳，也不受子进程沙箱限制），退回系统命令。
+ */
+let electronShellPromise = null
+function loadElectronShell() {
+  if (!electronShellPromise) {
+    electronShellPromise = (async () => {
+      try {
+        if (!process.versions?.electron) return null
+        const mod = await import('electron')
+        return mod?.shell?.openPath ? mod.shell : null
+      } catch {
+        return null
+      }
+    })()
+  }
+  return electronShellPromise
+}
+
+/** 跑一个命令并等它结束（带超时），用于「试一下到底有没有弹窗口」。 */
+function runCommand(command, args, timeout = 6000) {
+  return new Promise((resolve, reject) => {
+    execFile(command, args, { windowsHide: true, timeout }, (error, stdout) => {
+      if (error) reject(error)
+      else resolve(String(stdout ?? ''))
+    })
+  })
+}
+
+/** 数一下**可见**的资源管理器窗口（隐藏窗口不算，之前就是被 windowsHide 建成了隐藏窗口）。数不到返回 -1。 */
+async function countExportWindows() {
+  if (process.platform !== 'win32') return -1
+  const script = "(New-Object -ComObject Shell.Application).Windows() | Where-Object { $_.LocationURL -like '*choerodon-harness*' -and $_.Visible } | Measure-Object | Select-Object -ExpandProperty Count"
+  try {
+    const output = await runCommand('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], 8000)
+    const count = Number.parseInt(output.trim(), 10)
+    return Number.isFinite(count) ? count : -1
+  } catch {
+    return -1
+  }
+}
+
+/**
+ * 把已经创建但隐藏着的资源管理器窗口设成可见。
+ * `windowsHide` 会让 Explorer 用 SW_HIDE 建窗口：进程、窗口句柄都在，用户就是看不到。
+ */
+async function showExportWindows() {
+  if (process.platform !== 'win32') return 0
+  const script = "$s=New-Object -ComObject Shell.Application; $n=0; foreach($w in @($s.Windows())){ try { if($w.LocationURL -like '*choerodon-harness*'){ $w.Visible=$true; $n++ } } catch {} }; $n"
+  try {
+    const output = await runCommand('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], 8000)
+    return Number.parseInt(output.trim(), 10) || 0
+  } catch {
+    return 0
+  }
+}
+
+/**
+ * 打开文件/文件夹，并**验证窗口真的出现了**。
+ * 桌面版宿主里 explorer 的 DDE 交接经常静默失败（进程起来了、窗口没有），
+ * 所以这里按顺序试几种方法，每试一种就数一次资源管理器窗口，没变化就换下一种。
+ */
+async function openWithShell(target, reveal = false, log = () => {}) {
+  const wanted = reveal ? dirname(target) : target
+  const failures = []
+
+  const shell = await loadElectronShell()
+  if (shell) {
+    try {
+      const failure = await shell.openPath(wanted)
+      if (!failure) return 'electron'
+      failures.push(`electron: ${failure}`)
+    } catch (error) {
+      failures.push(`electron: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  if (process.platform !== 'win32') {
+    const command = process.platform === 'darwin' ? 'open' : 'xdg-open'
+    const args = reveal && process.platform === 'darwin' ? ['-R', target] : [wanted]
+    try {
+      execFile(command, args, { detached: true }, () => {}).unref?.()
+      return command
+    } catch (error) {
+      throw new Error(`${command}: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  const methods = reveal
+    ? [
+        ['explorer', ['explorer.exe', [wanted]]],
+        ['explorer-new', ['explorer.exe', [`/n,${wanted}`]]],
+        ['rundll32', ['rundll32.exe', ['url.dll,FileProtocolHandler', wanted]]],
+        ['cmd-start', ['cmd.exe', ['/c', 'start', '', wanted]]],
+      ]
+    : [
+        ['rundll32', ['rundll32.exe', ['url.dll,FileProtocolHandler', wanted]]],
+        ['cmd-start', ['cmd.exe', ['/c', 'start', '', wanted]]],
+      ]
+
+  // 打开文件是交给 Excel/WPS 的，不会新增资源管理器窗口；只有「打开文件夹」才用窗口数验证。
+  const verify = reveal
+  const before = verify ? await countExportWindows() : -1
+  log({ stage: 'before', before, hiddenShown: reveal ? await showExportWindows() : 0 })
+  if (verify && before >= 0 && (await countExportWindows()) > before) {
+    // 之前留下的隐藏窗口被我们显示出来了，也算成功。
+    log({ method: 'unhide' })
+    return 'unhide'
+  }
+  for (const [name, [command, args]] of methods) {
+    try {
+      // 关键：不能带 windowsHide —— 否则 Explorer/Excel 的窗口会被建成隐藏窗口，进程在、窗口看不见。
+      execFile(command, args, { windowsHide: false, detached: true }, () => {}).unref?.()
+    } catch (error) {
+      failures.push(`${name}: ${error instanceof Error ? error.message : String(error)}`)
+      log({ method: name, error: String(error) })
+      continue
+    }
+    if (verify && before >= 0) {
+      // 给窗口一点时间出现；即使被建成了隐藏窗口，也顺手把它显示出来，然后按「可见窗口数」判断。
+      await new Promise((resolve) => setTimeout(resolve, 1200))
+      await showExportWindows()
+      const after = await countExportWindows()
+      log({ method: name, before, after })
+      if (after > before) return name
+      failures.push(`${name}: 没有出现窗口`)
+      continue
+    }
+    // 打开文件：进程成功拉起就算成功（有没有真的开出来由 Excel 自己决定），不再用窗口数误判。
+    log({ method: name, before, after: verify ? 'unknown' : 'not-applicable' })
+    return name
+  }
+  throw new Error(failures.join('；') || '没有可用的打开方式')
+}
+
+/** 打开动作留一条本地日志，出问题时不用猜（每行一条 JSON，超过 64KB 就重写）。 */
+function appendOpenLog(entry) {
+  try {
+    const file = join(dataDir(), 'open.log')
+    if (existsSync(file) && statSync(file).size > 64 * 1024) writeFileSync(file, '')
+    appendFileSync(file, `${new Date().toISOString()} ${JSON.stringify(entry)}\n`)
+  } catch {}
 }
 
 /** 中文文件名要留着，只把路径分隔符和 Windows 禁用字符换掉。 */

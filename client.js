@@ -708,7 +708,7 @@ window.__ModuleLoader__.load({
       @keyframes c7n-pulse { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
 
       /* ---------- AI 伙伴 2.0：与看板同一套卡片语言 ---------- */
-      .c7n-cmp { display: flex; gap: 12px; height: 100%; min-height: 0; }
+      .c7n-cmp { display: flex; gap: 12px; height: 100%; min-height: 0; position: relative; }
       .c7n-cmp-rail {
         width: 208px; flex: 0 0 208px; display: flex; flex-direction: column; gap: 8px;
         min-height: 0; padding: 10px; border-radius: var(--c7n-r-lg);
@@ -908,6 +908,48 @@ window.__ModuleLoader__.load({
         background: color-mix(in srgb, var(--c7n-accent) 8%, transparent);
       }
       .c7n-cmp-suggest button:disabled { opacity: .45; cursor: not-allowed; }
+      /* 生成的文件：单独一张卡片，能直接在本机 Excel 里打开改，也能下载。 */
+      .c7n-cmp-files { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+      .c7n-cmp-file {
+        display: flex; align-items: center; gap: 9px;
+        padding: 7px 10px; border-radius: var(--c7n-r-md);
+        border: 1px solid var(--c7n-line); background: var(--c7n-surface-2);
+      }
+      .c7n-cmp-filebadge {
+        flex: 0 0 auto; font-size: 9.5px; font-weight: 700; letter-spacing: .04em;
+        color: var(--c7n-success); border-radius: 4px; padding: 2px 5px;
+        background: color-mix(in srgb, var(--c7n-success) 14%, transparent);
+      }
+      .c7n-cmp-filetext { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+      .c7n-cmp-filetext strong {
+        font-size: 12px; font-weight: 600; overflow: hidden;
+        text-overflow: ellipsis; white-space: nowrap;
+      }
+      .c7n-cmp-filetext small { color: var(--c7n-muted); font-size: 10.5px; }
+      .c7n-cmp-fileacts { display: flex; align-items: center; gap: 5px; flex: 0 0 auto; }
+      /* 提示做成浮层：不占布局，消息区不会因为出现提示而整体位移。 */
+      .c7n-cmp-toasts {
+        position: absolute; top: 4px; right: 8px; z-index: 30;
+        display: flex; flex-direction: column; gap: 6px;
+        max-width: min(420px, 72%); pointer-events: none;
+      }
+      .c7n-cmp-toast {
+        pointer-events: auto; padding: 8px 12px; border-radius: 10px;
+        font-size: 12.5px; line-height: 1.55;
+        border: 1px solid var(--c7n-line); background: var(--c7n-surface); color: var(--c7n-text);
+        box-shadow: 0 8px 24px rgba(20, 24, 32, .16); word-break: break-word;
+        animation: c7n-toast-in 140ms ease-out;
+      }
+      .c7n-cmp-toast--ok {
+        border-color: color-mix(in srgb, var(--c7n-success) 35%, transparent);
+        background: color-mix(in srgb, var(--c7n-success) 10%, var(--c7n-surface));
+      }
+      .c7n-cmp-toast--err {
+        border-color: color-mix(in srgb, var(--c7n-danger) 40%, transparent);
+        background: color-mix(in srgb, var(--c7n-danger) 10%, var(--c7n-surface));
+        color: var(--c7n-danger);
+      }
+      @keyframes c7n-toast-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
       @media (prefers-reduced-motion: reduce) {
         .c7n-cmp-item, .c7n-cmp-composer, .c7n-cmp-suggest button { transition: none; }
       }
@@ -3747,6 +3789,7 @@ window.__ModuleLoader__.load({
       const [typePick, setTypePick] = useState(draft?.typeId ?? '')
       const [priorityPick, setPriorityPick] = useState(draft?.priorityId ?? '')
       const [assigneePick, setAssigneePick] = useState(draft?.assigneeId ?? '')
+      const [epicPick, setEpicPick] = useState(draft?.epicId ?? '')
       const [estimate, setEstimate] = useState(draft?.estimateTime ?? '')
       const [remaining, setRemaining] = useState(draft?.remainingTime ?? '')
       const [start, setStart] = useState(draft?.estimatedStart ?? '')
@@ -3772,6 +3815,9 @@ window.__ModuleLoader__.load({
       const priorities = (draft?.priorities ?? []).map((row) => ({ id: row.id, name: row.name }))
       const componentOptions = (dict?.components ?? []).map((row) => ({ id: row.id, name: row.name }))
       const sprintOptions = (dict?.sprints ?? []).map((row) => ({ id: row.id, name: row.name }))
+      // 史诗：新建时空、复制时沿用来源单的。列表取不到时只留「不挂史诗」，
+      // 不因为这一个选项把整张表单打挂。
+      const epicOptions = (draft?.epics ?? []).map((row) => ({ id: row.id, name: row.name }))
 
       // 复制来源单时，它的经办人可能不在当前项目成员里：补一条进列表，
       // 否则选择器找不到人会显示成「没选」。选择器按 name 搜，补的这条也一起能搜到。
@@ -3793,6 +3839,7 @@ window.__ModuleLoader__.load({
             priorityId: priorityPick,
             assignee: noAssignee ? '' : assigneePick,
             noAssignee,
+            epicId: epicPick || '',
             estimateTime: estimate === '' ? undefined : Number(estimate),
             remainingTime: remaining === '' ? undefined : Number(remaining),
               estimatedStart: start,
@@ -3831,6 +3878,12 @@ window.__ModuleLoader__.load({
             className: 'c7n-input',
           })),
           h(Row, { label: '类型' }, h(Select, { value: typePick, options: types, placeholder: '选择类型', onChange: setTypePick })),
+          h(Row, { label: '史诗' }, h(Select, {
+            value: epicPick,
+            options: epicOptions,
+            placeholder: epicOptions.length ? '不挂史诗' : '这个项目没有可用史诗',
+            onChange: setEpicPick,
+          })),
           h(Row, { label: '优先级' }, h(Select, { value: priorityPick, options: priorities, placeholder: '选择优先级', onChange: setPriorityPick })),
           h(
             Row,
@@ -5062,6 +5115,15 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = useState(false)
       const [localError, setLocalError] = useState('')
       const [needsRestart, setNeedsRestart] = useState(false)
+      /** 一次性提示：打开文件、复制路径这类动作的反馈，几秒后自己消失。 */
+      const [notice, setNotice] = useState('')
+      const noticeTimer = useRef(0)
+      const flash = useCallback((text) => {
+        setNotice(String(text ?? ''))
+        clearTimeout(noticeTimer.current)
+        noticeTimer.current = setTimeout(() => setNotice(''), 6000)
+      }, [])
+      useEffect(() => () => clearTimeout(noticeTimer.current), [])
       /** 平台 AI 伙伴的技能目录（组织+项目维度）。 */
       const [skills, setSkills] = useState([])
       const [skillCode, setSkillCode] = useState(() => {
@@ -5302,6 +5364,58 @@ window.__ModuleLoader__.load({
         // 后台跑着、本地并没有流时也要立刻把「运行中」标记刷掉。
         refreshSessions().catch(() => {})
       }, [refreshSessions, sessionId])
+
+      /**
+       * 打开/定位导出文件时不让消息区跳走：记下当前滚动位置，下一帧与 60ms 后各复位一次。
+       * 打开动作会有一次网络往返 + 一次重渲染，只在 finally 里复位会闪一下。
+       */
+      const keepScroll = useCallback(() => {
+        const element = scrollRef.current
+        if (!element) return
+        const top = element.scrollTop
+        const restore = () => {
+          if (scrollRef.current) scrollRef.current.scrollTop = top
+        }
+        requestAnimationFrame(restore)
+        setTimeout(restore, 60)
+      }, [])
+
+      /** 让宿主用本机默认程序打开导出的文件（Excel/WPS），编辑后保存即写回原文件。 */
+      const openExport = useCallback(async (name) => {
+        setLocalError('')
+        keepScroll()
+        try {
+          const data = await api('/companion/export/open', { body: { name } })
+          flash(`已交给本机默认程序打开：${data?.path || name}`)
+        } catch (error) {
+          setLocalError(error?.message || '打不开这个文件')
+        } finally {
+          keepScroll()
+        }
+      }, [flash, keepScroll])
+
+      const revealExport = useCallback(async (name) => {
+        setLocalError('')
+        keepScroll()
+        try {
+          const data = await api('/companion/export/reveal', { body: { name } })
+          flash(`已打开文件夹：${data?.folder || data?.path || 'exports'}`)
+        } catch (error) {
+          // 窗口打不开时至少把路径放进剪贴板，用户能直接粘到资源管理器地址栏。
+          const folder = error?.data?.folder || ''
+          if (folder && navigator.clipboard?.writeText) {
+            try {
+              await navigator.clipboard.writeText(folder)
+              flash(`没弹出窗口，路径已复制到剪贴板：${folder}`)
+              setLocalError(error?.message || '打不开所在文件夹')
+              return
+            } catch {}
+          }
+          setLocalError(error?.message || '打不开所在文件夹')
+        } finally {
+          keepScroll()
+        }
+      }, [flash, keepScroll])
 
       const send = useCallback(async (raw, options = {}) => {
         const value = String(raw ?? '').trim()
@@ -5723,7 +5837,15 @@ window.__ModuleLoader__.load({
           needsRestart
             ? h('div', { className: 'c7n-banner c7n-banner--error' }, 'AI 伙伴的宿主半区还没加载：界面已经是新版，但运行中的 DSH 还是旧插件，重启一次 DSH 就能用。')
             : null,
-          localError ? h('div', { className: 'c7n-banner c7n-banner--error' }, localError) : null,
+          // 打开/定位文件的反馈走浮层，不占布局：消息区不会因为一句话而整体下移。
+          notice || localError
+            ? h(
+                'div',
+                { className: 'c7n-cmp-toasts' },
+                localError ? h('div', { className: 'c7n-cmp-toast c7n-cmp-toast--err' }, localError) : null,
+                notice ? h('div', { className: 'c7n-cmp-toast c7n-cmp-toast--ok' }, notice) : null,
+              )
+            : null,
           h(
             'div',
             { className: 'c7n-cmp-scroll', ref: scrollRef },
@@ -5786,17 +5908,6 @@ window.__ModuleLoader__.load({
                                   },
                                   h('b', null, tool.label),
                                   h('span', null, tool.summary || ''),
-                                  tool.file
-                                    ? h(
-                                        'a',
-                                        {
-                                          className: 'c7n-cfile',
-                                          href: new URL(`choerodon/companion/export/download?name=${encodeURIComponent(tool.file.name)}`, document.baseURI).href,
-                                          download: tool.file.label || tool.file.name,
-                                        },
-                                        `下载 ${tool.file.label || 'xlsx'}${tool.file.rows ? `（${tool.file.rows} 行）` : ''}`,
-                                      )
-                                    : null,
                                 ),
                                 tool.image?.attachmentId
                                   ? h('img', {
@@ -5816,6 +5927,50 @@ window.__ModuleLoader__.load({
                               ? h('span', { className: 'c7n-cdots', style: { color: TOKEN.muted } }, '思考中')
                               : null)
                         : h('div', { style: { whiteSpace: 'pre-wrap' } }, row.text),
+                      // 生成的文件做一张独立卡片：能直接在本机 Excel/WPS 里打开改，
+                      // 也能下载，或只把 exports 文件夹弹出来。
+                      row.role === 'assistant' && row.tools?.some((tool) => tool.file?.name)
+                        ? h(
+                            'div',
+                            { className: 'c7n-cmp-files' },
+                            row.tools.filter((tool) => tool.file?.name).map((tool) =>
+                              h(
+                                'div',
+                                { key: `file-${tool.id}`, className: 'c7n-cmp-file' },
+                                h('span', { className: 'c7n-cmp-filebadge' }, 'XLSX'),
+                                h(
+                                  'span',
+                                  { className: 'c7n-cmp-filetext' },
+                                  h('strong', { title: tool.file.name }, tool.file.name),
+                                  h('small', null, [
+                                    tool.file.rows ? `${tool.file.rows} 行` : '',
+                                    tool.file.columns ? `${tool.file.columns} 列` : '',
+                                  ].filter(Boolean).join(' × ') || '点击下载'),
+                                ),
+                                h(
+                                  'span',
+                                  { className: 'c7n-cmp-fileacts' },
+                                  h(Button, {
+                                    small: true,
+                                    primary: true,
+                                    title: '用本机 Excel/WPS 打开，改完直接保存就是这份文件',
+                                    onClick: () => openExport(tool.file.name),
+                                  }, '打开'),
+                                  h('a', {
+                                    className: 'c7n-btn c7n-btn--sm',
+                                    href: new URL(`choerodon/companion/export/download?name=${encodeURIComponent(tool.file.name)}`, document.baseURI).href,
+                                    download: tool.file.name,
+                                  }, '下载'),
+                                  h(Button, {
+                                    small: true,
+                                    title: '在资源管理器里打开 exports 文件夹',
+                                    onClick: () => revealExport(tool.file.name),
+                                  }, '文件夹'),
+                                ),
+                              ),
+                            ),
+                          )
+                        : null,
                       row.role === 'assistant' && watchingRun && lastMessage && row.id === lastMessage.id
                         ? h('div', { className: 'c7n-cgen' }, '正在生成…')
                         : null,
@@ -5948,11 +6103,24 @@ window.__ModuleLoader__.load({
 
       const acknowledge = useCallback(async () => {
         setAckBusy(true)
+        setError('')
         try {
-          await api('/new-tasks?ack=1')
-          await pollBadge()
+          const result = await api('/new-tasks?ack=1')
+          // 宿主已经把「当前所有新任务」并入基线；本地角标直接按结果清零，
+          // 不再等一次 /notifications 往返——那一次可能比 ack 先发出，
+          // 读回来还是旧计数，横幅就停在那儿不动。
+          badgeStore.set({
+            ...badgeStore.get(),
+            count: 0,
+            items: [],
+            at: Date.now(),
+            acknowledged: Number(result?.acknowledged ?? 0),
+          })
           setNoticeOpen(false)
           setNoticeList(null)
+          setBadge(badgeStore.get())
+          // 再拉一次，把「这期间刚好又分来的」补上；漏掉也不影响横幅已经清掉。
+          await pollBadge()
         } catch (failure) {
           setError(failure.message)
         } finally {
