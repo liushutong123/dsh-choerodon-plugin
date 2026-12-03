@@ -106,7 +106,345 @@
 | `choerodon_update` | 改状态（必须在可流转状态里，如 `开发中`、`待测试`、`已完成`）或改经办人（姓名、工号、用户 id 或 me），`clearAssignee` 清空；流转到需要审批的状态时可带 `comment` |
 | `choerodon_worktree` | 按工作项创建 worktree 与分支，返回可直接使用的目录 |
 
-会话里直接说「置为待测试」「把这条转给叶红柳」「在这条下面留个评论说已经修了」，模型就会调对应工具。
+会话里直接说「置为待测试」「把这条转给张三」「在这条下面留个评论说已经修了」，模型就会调对应工具。
+
+## AI 伙伴（v0.15.0）
+
+面板第三个页签，把上面这张工具表搬到面板里用：不离开猪齿鱼就能问项目、改工作项。
+
+**数据流**：`POST /choerodon/companion/chat` → SSE 事件流。事件只有六种：
+
+| 事件 | 作用 |
+|---|---|
+| `meta` | 本次用的 provider/model、项目名、工具数 |
+| `delta` | 文字增量，前端直接追加 |
+| `tool` | 模型要调工具，带 `id` 与人话标签（「查看我的看板」） |
+| `tool-result` | 执行结果的一行摘要 + `ok` |
+| `note` | 非本轮回答的提示（例如工具轮数到上限） |
+| `error` / `done` | 收尾 |
+
+**循环**在宿主里跑：`ctx.llm.stream` → 收到 `finish` 时看 `block-end` 里有没有 `tool-call`；
+有就执行、把 `tool` 结果消息接进历史再来一轮，最多 6 轮。模型用的就是 DSH 当前默认模型
+（`ctx.agentDefaultModel.currentSelection()`），所以换模型只改设置里那一处。
+
+**消息形状**是自己拼的，字段与宿主 `createUserMessage` 一致（`id`/`role`/`content`/`source`），
+接工具调用时再补 `tool-call` 块与 `role:'tool'` 的 `toolCallId`。适配器只读这几样，
+不依赖会话对象，所以面板对话不会在侧栏留下一堆会话记录。
+
+**工具表复用**：`apply()` 里注册 `choerodon_*` 时顺手收进 `plugin.companionTools`，
+`choerodon_delete_issue`（不可逆）与 `choerodon_worktree`（动仓库）不进这张表——
+AI 伙伴不能删工作项、不能建分支，这两件事仍由人在面板里点。
+
+**前端**只收事件，不持有平台 token；`needsRestart` 用来区分「界面新了、进程还是旧插件」，
+遇到 404「宿主没有这条接口」时提示重启，而不是报一句看不懂的接口错误。
+
+已知边界：一次 `POST` 对应一轮完整回答，用户点「停止」走 `AbortController`，
+宿主侧的 `res.on('close')` 会中断模型与工具。
+
+### 会话（v0.11.0）
+
+面板左侧是 AI 伙伴自己的会话列表。会话不是 DSH session，也不在猪齿鱼平台上建会话：
+它只是本机的一组文件，用来「刷新不丢、能删」。
+
+```
+$DSH_HOME/choerodon-harness/companion/
+  index.json                     # [{id,title,createdAt,updatedAt,count}]，列表只读它
+  <uuid>.json                    # {version,id,title,createdAt,updatedAt,messages[]}
+```
+
+- 写文件是「临时文件 + rename」的原子写，权限 0600；索引坏了会从会话文件重建（正文还在，列表就能恢复）。
+- 删除是真删：`rm` 会话文件并从索引摘掉，没有软删/回收站；界面会先 `confirm`。
+- 一个会话最多留 300 条消息（`COMPANION_SESSION_LIMIT`），超出从最老的截断；模型上下文只看最近 30 条。
+- 会话 id 必须是 uuid，`DELETE` 用的是 `POST /companion/sessions/delete`，路径里不拼 id，避免穿目录。
+
+接口（都在 `/choerodon` 下，走宿主准入）：
+
+| 接口 | 作用 |
+|---|---|
+| `GET /companion/sessions` | 列表，按 `updatedAt` 倒序 |
+| `GET /companion/sessions/get?id=` | 读一个会话（含 messages / tools / skillName） |
+| `POST /companion/sessions/new` | 新建，可选 title |
+| `POST /companion/sessions/rename` | 改标题 |
+| `POST /companion/sessions/clear` | 清空消息，保留会话 |
+| `POST /companion/sessions/delete` | 删会话（文件 + 索引） |
+
+`POST /companion/chat` 现在优先带 `sessionId` + `message`：历史取自主机文件，这一轮的用户问题在调模型前就落盘，
+回答在流结束时落盘（中途失败也会把已生成的部分存下）；不带 `sessionId` 时退回原来的无状态问答。
+首条问题会自动成为标题（取前 24 个字符）。
+
+### v0.11.1 修复：测试工程师技能的「任务执行不完整」
+
+症状：选了「HFINS 测试工程师」技能跑一张单，界面停在「我先读一下这个工作项的内容。」后面就没有正文了，
+工具记录停在第 3 个调用，没有报错。会话文件里那条 assistant 记录的 `text` 是空的。
+
+定位（隔离实例 + 每轮结束原因打点）：
+
+```
+{"round":0,"calls":1,"answer":12,"finishKind":"tool-calls"}
+{"round":1,"calls":2,"answer":0,"finishKind":"tool-calls"}
+{"round":2,"calls":2,"answer":0,"finishKind":"tool-calls"}
+{"round":3,"calls":0,"answer":0,"finishKind":"max-tokens"}   ← 这里
+```
+
+两个 bug 叠在一起：
+
+1. `COMPANION_MAX_TOKENS = 4096` 是写死的：测试工程师要吐 15 列 CSV 用例，一轮输出很容易撞顶。
+2. 循环只认 `error` / `aborted` 两种结束原因，`max-tokens` 被当成正常结束：
+   `calls.length === 0` → 直接 `done`，把「本轮什么都没输出」当成回答完成。
+   于是界面上就是一个只有工具条、没有正文的气泡。
+
+修法：
+
+- 不再硬塞 `maxTokens`，交给模型自己的默认输出上限（pi-ai / deepseek 适配器各有默认值）。
+- 认 `finishKind === 'max-tokens'`：把已输出的部分接进历史，追加一条「继续，从断点往下写、不要重复」，
+  自动再跑一轮；最多续 `COMPANION_CONTINUATIONS = 2` 次。续写内容与前面合并成同一条 assistant 记录，
+  不会在会话里多出一堆半截消息。
+- 续写用尽仍未结束时，正文末尾加一句「回答到模型输出上限被截断，说「继续」可以接着往下写」，并推一条 `note`。
+- 步骤上限从 6 提到 12（`COMPANION_MAX_ROUNDS`）：技能流程经常要「详情 → 评论 → 关联 → 建子任务」。
+- 什么都没产出（无正文、无工具）时不落盘空回复，避免出现空白气泡。
+
+同一个问题修复后：一次跑完 6300 字（16 条用例的 CSV + 待确认项 + 收尾提问），没有截断提示、没有报错。
+
+### 截图与 Excel（v0.11.2）
+
+**截图进对话**。工作项的图有两个来源，取法不同：
+
+- 描述里 `<img src>` 的图在**公网桶**（`zkc7n-public.obs.../agile-service/...`），直链就能取；
+  用 `hfle/v1/files/redirect-url?bucketName=private` 换签名反而会 404（路径会被改写成 `gile-service`，实测）。
+- 附件里的图在**私有桶**，必须走 `redirect-url` 换预签名地址。
+
+`issueImages()` 先合并这两个来源成清单；取第 N 张时下载字节、按魔数判类型（OBS 有时给
+`application/octet-stream`）、限制 8MB，然后 `ctx.attachments.saveImage({ data, mediaType, name })`
+拿到 `ImageAttachmentRef`，把 `{ type: 'image', attachment: ref }` 作为 tool 消息的内容块回给模型。
+循环原来只会把工具返回值 `JSON.stringify` 成文本，这里改成「工具返回 `content` 块数组时原样放进
+`role:'tool'` 消息」，否则图片会被折成字符串。
+
+面板要看缩略图：`GET /choerodon/companion/image?id=<attachmentId>` 从会话文件的工具记录里找回完整
+引用（`attachmentId / mediaType / bytes / width / height`）再 `readImage`，直接吐字节。
+
+**Excel 真文件**。没有引第三方库，`buildXlsx()` 现写一个只存储不压缩的 zip 包：
+`[Content_Types].xml`、`_rels/.rels`、`xl/workbook.xml`、`xl/_rels/workbook.xml.rels`、
+`xl/styles.xml`、`xl/worksheets/sheet1.xml`，单元格用 `inlineStr`，表头加粗、冻结首行、列宽按内容粗估。
+CSV 解析支持引号字段、字段内逗号/换行与 `""` 转义（技能吐出来的就是这种 CSV）。文件落在
+`$DSH_HOME/choerodon-harness/exports/<时间戳>-<名字>.xlsx`，`GET /choerodon/companion/export/download?name=`
+提供下载（只允许 exports 目录下的 `.xlsx`，拒掉 `..` 与路径分隔符）。
+
+实测（隔离实例、真实模型）：一句「为 jzjf-124785 写 3 条测试用例并导出 Excel」→ 模型自己 `use_skill`
+加载测试工程师技能 → 读工作项 → 看截图（提到了截图里的字段）→ 调 `choerodon_export_excel`；
+下载回来的文件用 openpyxl 读回：`sheet=测试用例`、`A1:O4`、3 行 15 列，中文/引号/多行都正常。
+
+### 从工作项一键开会话（v0.12.0）
+
+看板 → 工作项详情 → 工时字段下面的「AI 伙伴」：选技能 →「开会话」。链路是：
+
+1. 抽屉里的技能下拉读 `GET /skills`；
+2. 点按钮时把 `{ issue: {id,num,summary}, skill: {code,name} }` 交给面板，面板切到「AI 伙伴」页签；
+3. AI 伙伴页签用 `POST /companion/sessions/new` 建会话（带 `issue`/`skill`），标题取「编号 · 技能名」；
+4. 立刻 `POST /companion/chat` 发第一句：`请用「<技能>」技能处理工作项 <编号>（<概要>）…`，
+   这一句带 `sessionId`，所以渲染从空白开始，不会把上一个会话的消息带进来；
+5. 处理完清掉这个一次性请求。
+
+会话文件里因此多了两个可选字段：
+
+```json
+{ "issue": { "id": "...", "num": "jzjf-124785", "summary": "..." },
+  "skill": { "code": "c7n-test-engineer", "name": "HFINS测试工程师" } }
+```
+
+`companionChat` 解析技能时改成 `显式传的 skill || session.skill.code`：所以在 AI 伙伴页签接着聊，
+即使下拉没选，也会沿用会话绑定；索引里也带 `issueNum` / `skillName`，列表行能看到是哪张单哪个技能。
+
+v0.12.2 起，抽屉里的技能下拉**选中即触发**（`onChange` 直接调 `onStartCompanion`），
+不再需要点按钮或自己写提示词。（v0.15.2 起去掉了「直接聊」按钮和下拉下方那段说明文字；
+技能目录拿不到时整块不显示，不留空白说明。）
+首句由前端拼好：`现在用「<技能>」技能开始处理工作项 <编号>（<概要>）…按这个技能的步骤直接做完…`，
+只有技能要求先交人审阅、或必须人拍板时模型才停下来问。
+
+### v0.13.0 修复：选了技能却没真正开工
+
+现象：选完技能，会话列表里多出「jzjf-121912 · HFINS测试工程师」，但 **count=0** ——
+会话建出来了、技能也绑上了，第一轮消息一条都没有，模型根本没跑。
+
+根因是客户端把开工拆成了三步：`建会话 → 读会话 → 发第一轮`。中间每步都会 setState，
+于是 `send` / `messages` 这些依赖变化 → 承载开工逻辑的 `useEffect` 重跑 → 上一次的 cleanup
+把 `cancelled` 置真；异步链走到 `if (cancelled) return` 就直接返回，第一轮被丢掉。
+（同样的写法在 0.12.1 还引发过 `Cannot access 'send' before initialization` 的白屏。）
+
+修法：把编排搬到宿主，一次请求做完——
+
+```
+POST /choerodon/companion/kickoff   { issue:{id,num,summary}, skill:{code,name} }
+  → SSE: {t:'session', id, title}
+       {t:'meta'|...} {t:'skill',...} {t:'delta'|...} {t:'file'|...} ... {t:'done'}
+```
+
+宿主内部 `createCompanionSession` + `companionChat` 顺序执行，客户端只负责渲染事件流，并且用
+**空依赖的挂载 effect** 触发一次（`kickoff` 只会在切页签前注入），不再依赖会变的函数身份。
+
+配套补了两个 harness：
+
+- `kickoff-harness.mjs`：用最小 React 渲染 `CompanionTab` 并执行挂载 effect，断言真的发出了 `/companion/kickoff`（带单号与技能）。
+- 实测（隔离实例）：一次 kickoff 产出 25 条用例 × 15 列 Excel，会话落盘 `count=2`、9 个工具记录、文件记录在案。
+
+### v0.14.0：切走就停——把「连接断开」和「用户取消」分开
+
+现象：AI 伙伴正在跑，切到侧栏的本地会话（或任何别的面板），这一轮就停了。
+
+根因在路由里：`res.on('close', () => controller.abort())`。SSE 是挂在页面连接上的，
+面板一卸载、连接一断，宿主就把它当成用户取消，`ctx.llm.stream` 立刻中止。
+
+修法：**一轮回答挂在会话上，不挂在连接上**。
+
+- 每个会话登记一个 `AbortController`（`companionRuns: Map<sessionId, {controller, startedAt}>`），
+  路由只负责 `trackCompanionRun` / `untrackCompanionRun`，不再监听 `res.close`。
+- 新增 `POST /companion/sessions/stop { id }`：面板上的「停止」走这里；删除会话也会先 abort。
+- 连接断开后 `sseWrite` 写入已关闭的 socket 会静默失败（`res.destroyed` 提前返回 + 兜住 `error` 事件），
+  模型与工具调用照常跑完，结束时 `remember()` 落盘。
+- 会话列表与详情带 `running` 字段；面板在有人跑着时每 3 秒刷新一次列表，当前会话跑完就自动重新读；
+  另外用 `localStorage['choerodon.companion.last']` 记住停留的会话，切走再回来接回原来那个。
+- 同一会话重复提交返回 409「上一轮还在跑」，避免两轮同时写一个会话文件。
+- `deletedCompanionIds` 兜底：会话被删后，正在跑的那一轮收尾时不会把文件重新写回来。
+
+实测（隔离实例）：kickoff 发起 3 秒后强行断开 curl → 宿主继续跑约 150 秒跑完，会话 `count=2`、
+11 个工具记录、Excel 生成；另起一轮 8 秒后调 `/companion/sessions/stop` → 3 秒内 `running=false`，会话只留用户那条消息。
+
+### v0.14.1：一个会话在跑，别的会话就删不掉
+
+症状：AI 伙伴里有一轮正在跑，去删另一个会话，按钮点不动（或点了没反应）。
+
+原因全在客户端：删除按钮写成 `disabled: busy || deleting === row.id`，`removeSession` 开头也是
+`if (busy || deleting) return`。`busy` 是「本页签正在流式接收」的全局标记，有会话在跑就恒为真，
+于是所有删除（以及切换会话）都被一起挡住了。宿主侧本来就没问题。
+
+修法：
+
+- 删除只挡「另一个删除正在进行」（`Boolean(deleting)`），不看 `busy`；确认框会写明
+  「这一轮还在跑，会先停下来」。
+- 删的如果是当前正在看的那条：先 `detach()`（本地流安静收掉，不写「已停止」、不弹错），
+  再调 stop + delete；删别的会话则只 delete，跑着的那一轮不受影响。
+- 会话切换也放开：`detach(); openSession(id)`，宿主那轮继续跑，切回来时列表里还能看到「运行中」。
+- 新建、清空同理：清空一个运行中的会话会先 stop，避免它跑完把内容又写回来。
+- 会话列表的删除按钮改成「有删除在飞时整列禁用」，避免并发删除互相踩。
+
+实测（隔离实例）：A 正在跑 → 删 B 返回 `{"ok":true}`，A 仍在跑；再删 A → 返回 ok，列表清空、
+文件只剩 `index.json`，后台那一轮被中止。
+
+### v0.15.0：看板按工作项类型着色
+
+平台的类型编码只有 `story / bug / issue_epic / sub_task`，而后端、前端、测试、设计**都是 `sub_task`**，
+只靠 typeCode 分不出来；卡片原来读的还是 `item.typeName`，而 `/board` 实际给的是 `item.type`，
+所以类型标签一直是空的。这次一起修掉：
+
+- `/board` 的条目补 `typeCode`（编码判大类，名字判细分）；
+- 客户端 `issueTypeKey()` 先看编码（`issue_epic`/`story`/`bug`），再看名字里的「后端/前端/测试/设计」，
+  顺序上史诗先于故事（「史诗」名字里也含「故事」二字），其余归为 other；
+- 卡片类名带 `c7n-type--<key>`，左缘 3px 与类型胶囊共用 `--c7n-type-tone`；深浅色各一套：
+
+| 类型 | 浅色 | 深色 |
+|---|---|---|
+| 故事 story | `#0f8a4a` 翠绿 | `#3ddc97` |
+| 缺陷 bug | `#d92d20` | `#ff6b5e` |
+| 史诗 epic | `#7c4dff` | `#b794ff` |
+| 后端 backend | `#1e40af` 深海军蓝 | `#93b4ff` |
+| 前端 frontend | `#0284c7` 天蓝 | `#38bdf8` |
+| 测试 test | `#6f8320` 橄榄绿 | `#d9e77a` |
+| 设计 design | `#0f766e` 青绿 | `#5eead4` |
+| 其他 other | `#6b7280` | `#9aa3b2` |
+
+色相刻意拉开：蓝系两支（海军蓝 vs 天蓝）色相差 ≥15°，绿系三支（翠绿 149° / 橄榄 71° / 青绿 175°）两两也有明显色相或明度差；
+所有浅色主题色值在白底上的对比度都 ≥4.0（`board-harness.mjs` 里直接断言这两条，改配色时不会悄悄退化成看不清）。
+
+- 看板工具栏下面加了一行图例（圆点 + 名称），颜色与卡片一致；
+- `board-harness.mjs` 用桩数据真渲染看板：8 种类型各一张卡片，逐一断言 `c7n-type--<key>` 与标签文字。
+
+### v0.16.0：停止按钮、生成中草稿、按钮样式
+
+三个体验问题一起处理：
+
+1. **后台跑着时没有「停止」**：按钮原来只在本地 `busy`（正在接收流）时出现；切走再回来时本地没有流，
+   于是看得到「运行中」却停不了。现在条件改成 `busy || currentRunning`，点了先调
+   `POST /companion/sessions/stop`，再收本地流，并立刻刷新列表把「运行中」标记刷掉。
+2. **切回来只看得到「问」和空白**：宿主原来只在整轮结束时落盘一次。现在流式过程中维护一条草稿消息：
+   - 每个 text-delta 触发一次节流保存（≥1.2s 一次），工具结果那一刻强制保存一次；
+   - 草稿带 `draft: true`，结束时同一条记录「转正」（去掉标记），不会多出一条重复消息；
+   - 中止/失败时 `remember()` 也把已有内容转正保存，所以停下来的半成品留在会话里。
+   客户端看到 `running` 且本地没有流时，在最后一条消息下方显示「正在生成…」（没有助手消息就补一个占位气泡）。
+3. **会话列表长得像纯文本**：`.c7n-csrow` 改成描边卡片（悬停加深、选中用强调色描边），
+   删除按钮加边框，导出文件从虚线下划线链接改成胶囊按钮；`focus-within` 有焦点边框。
+
+实测（隔离实例）：kickoff 3 秒后断开连接 → 8 秒时读会话已是
+`{role:'assistant', draft:true, textLen:17, tools:1}`；跑完后同一条变成 `textLen:1706, tools:7` 且 `draft` 消失；
+另起一轮 9 秒后 stop → 草稿保留为最终内容（`textLen:17, tools:2`，`draft` 已被清掉）。
+
+v0.16.1：把「新建」「重命名」「清空」从 ghost（透明底）换成常规按钮——新建用主色实心，
+重命名/清空用带边框的次级按钮；「停止」保持 danger 描边。这些按钮的高度、圆角、聚焦环都走 `.c7n-btn` 那套。
+
+v0.16.2：再按语义分色——重命名用新增的 `.c7n-btn--accent`（强调色文字 + 描边，悬停淡蓝底），
+清空用 `.c7n-btn--danger`（红色文字 + 红描边），和「停止」一致；破坏性动作不再和普通操作同色。
+
+v0.16.3：清空改成黄色（新增 `.c7n-btn--warn`），与红色的「停止」区分：清空只是清消息、会话还在，
+停止是打断正在跑的一轮。黄色文字用 `color-mix(78% warn, 主题前景)` 压深一点，白底上对比度约 4.9:1。
+
+v0.16.4：
+- 发送键的条件从 `busy` 扩到 `busy || currentRunning`，文案「回答中…」并置灰——后台跑着的会话也不会让你再发一条（宿主本来会 409）。
+- 「新建」不再被 `busy` 禁用：从看板一键开工、本地正在收流时也能新建，`newSession()` 会先 detach 本地流，旧会话在后台继续跑完。
+- 快捷提问按钮同样按 `busy || currentRunning` 置灰，避免点了才 409。
+
+v0.16.5：运行中把「重命名」「清空」也禁掉（条件 `busy || currentRunning`）。
+清空原本会先 stop 再清，但「清空一个正在跑的东西」这个动作容易被误解，干脆等它跑完或先点停止。
+`clearSession()` 里的 stop 分支保留，供 API/其它入口调用。
+
+### v0.12.1 修复：面板点进去一片空白
+
+现象：升级到 0.12.0 后点「猪齿鱼」整个主面板空白，没有任何报错界面。
+
+根因是渲染期就抛了异常，React 把整棵树卸掉：
+
+```
+Cannot access 'send' before initialization
+```
+
+`CompanionTab` 里新加的「一键开会话」`useEffect` 写在 `const send = useCallback(...)` **前面**，
+而依赖数组 `[..., send]` 是在渲染时求值的——`const` 还在暂时性死区，直接 ReferenceError。
+（`useEffect` 不执行，但它的依赖数组会。）
+
+修法：把这个 effect 整体移到 `send` 定义之后。另外补了一个**渲染级冒烟**（`render-smoke.mjs`）：
+用最小 React 兼容层真的执行 `ChoerodonPanel`，依次点「任务看板」「AI 伙伴」，
+把渲染期异常直接暴露出来——这一类「白屏但没报错」的问题，普通的模块加载冒烟抓不到。
+
+### 技能（v0.10.1）
+
+平台的「AI 伙伴」有一套技能，接口是组织项目维度的，不是会话维度：
+
+```
+GET /cagent/v1/organizations/{org}/projects/{proj}/skills            # 目录（无正文）
+GET /cagent/v1/organizations/{org}/projects/{proj}/skills/{skillId}  # 详情，含 skillMdContent
+```
+
+列表里每条有 `skillId / skillCode / skillName / description / skillType / currentVersionNum /
+skillStatus / enabledFlag`，正文只在详情接口的 `skillMdContent` 里，是带 frontmatter 的 SKILL.md。
+插件把它包成 `GET /choerodon/skills` 与 `GET /choerodon/skills/content?skillId=`，各缓存 10 分钟；
+组织没装 cagent 或没权限时目录返回空表，不挡对话。
+
+选中的技能以 `skill` 字段随 `POST /choerodon/companion/chat` 提交，宿主做的事：
+
+1. 目录里按 `skillCode` 找到技能，拉详情；
+2. 去掉 frontmatter，接进系统提示（`SKILL_PROMPT_LIMIT` 截断到 14k 字符），并在流里回一条 `skill` 事件；
+3. 追加一张 `c7n 命令 → choerodon_* 工具` 的对照表。技能正文是按平台自带 CLI（`c7n`）写的，
+   本环境没有这个可执行文件，不映射的话模型会去调不存在的命令；
+4. 技能取不到（被下线、无权限）只回一条 `note`，这轮按通用规则回答。
+
+前端「技能」下拉把选中项记在 `localStorage`（`choerodon.companion.skill`），换项目后如果技能不在新目录里就自动退回「不使用技能」。
+消息正文里出现 `@技能名` 时优先用那个技能，和平台里「@角色」的用法对齐。
+
+没有手动选技能时并不是「没有技能」：系统提示里会放一份技能索引（每条只有 `code`、名字、`description`），
+并给模型一个 `use_skill({ code })` 工具；用户的话命中某条 `description` 时，模型自己调用它把 SKILL.md 拉进对话再照做。
+正文因此只在真正需要时进上下文，8 份技能不会每轮都塞进请求。实测「帮我设计一份测试用例清单」会先 `use_skill(c7n-test-engineer)`，
+再按该技能要求去项目里找需求单、给用例结构。
+
+配套修了一个编号解析的老问题：`resolveIssueId` 原来只在最近 500 条工作项里按 `issueNum` 找，
+老单（例如几个月前的史诗）根本不在窗口里，于是 `choerodon_issue({ issue: 'jzjf-97487' })` 报「没有找到工作项」。
+现在窗口没命中时会用 `searchIssues` 的内容索引再搜一次，并要求**编号完全一致**才采用。
 
 ## 怎么用
 

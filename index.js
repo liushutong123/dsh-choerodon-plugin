@@ -11,7 +11,7 @@ import { connect as netConnect } from 'node:net'
 import { createDecipheriv, createECDH, createHash, hkdfSync, randomBytes, randomUUID } from 'node:crypto'
 import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { existsSync, openSync, closeSync, unlinkSync, statSync } from 'node:fs'
-import { hostname } from 'node:os'
+import { hostname, homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { execFile } from 'node:child_process'
 
@@ -72,7 +72,14 @@ const STATUS_TTL = 12 * 60 * 60 * 1000
 /** 新任务基线的取样口径版本；换口径就 +1，旧基线会被静默重建。 */
 const BASELINE_VERSION = 2
 /** 宿主半区能力版本：与 package.json 的 version 同步递增，界面拿它对账。 */
-const HOST_VERSION = '0.9.5'
+/**
+ * 给界面看的版本号。
+ *
+ * <p>package.json 的 version 必须是合法 semver（pnpm 与插件管理器都按 semver 解析），
+ * 所以写 1.0.0；这里的展示名沿用发布口径的 1.0.0.RELEASE，两边不一致是有意的，
+ * 不要「顺手对齐」成一个。</p>
+ */
+const HOST_VERSION = '1.0.0.RELEASE'
 
 function statusRank(status) {
   const index = STATUS_RANK.indexOf(status.name)
@@ -288,7 +295,7 @@ function workItemSummary(raw) {
 }
 
 function dataDir() {
-  const home = process.env.DSH_HOME || process.env.DSH_PROFILE_DIR
+  const home = process.env.DSH_HOME || process.env.DSH_PROFILE_DIR || join(homedir(), '.dsh')
   if (!home) throw new Error('无法确定 DSH_HOME，插件状态无处存放')
   return join(home, 'choerodon-harness')
 }
@@ -2278,7 +2285,7 @@ export class ChoerodonPlugin {
     /*
      * 顺序很关键：先占位 → 再格式化 → 最后把占位换回提及标签。
      * 反过来（先把 <span> 塞进正文再格式化）会被 formatComment 的 escapeHtml 转义，
-     * 发出去的评论里就留下一串 &lt;span ...&gt; 源码，页面上看着像乱码。 noqa: comment-standard
+     * 发出去的评论里就留下一串 &lt;span ...&gt; 源码，页面上看着像乱码。
      */
     const tokens = []
     let text = body
@@ -3685,6 +3692,7 @@ export class ChoerodonPlugin {
         ? `产出文档必须放在 ${context.docTarget} 下，不要写到仓库根或 .dsh。`
         : '本次不要求产出文档目录，按需在仓库内合适位置存放即可。',
       '只做本地提交，不要 push、不要 merge、不要 reset --hard；推送与合并由人执行。',
+      `需要推进工作项状态（如开发完成置为「待测试」）或改经办人时，调用 choerodon_update 工具，issue 传 ${issueNum}；不要让人回猪齿鱼网页操作。`,
       ...await this.workStyleTail(this.promptOptionsOf(input)),
     ]
       .filter(Boolean)
@@ -3752,7 +3760,6 @@ export class ChoerodonPlugin {
       promptError: session.promptError ?? '',
       workspaceId: session.workspaceId ?? '',
       workspaceError: session.workspaceError ?? '',
-      promptOptions: session.promptOptions ?? null,
       createdAt: Date.now(),
     }
     this.state.worktrees = [result, ...(this.state.worktrees ?? [])].slice(0, 50)
@@ -4063,6 +4070,7 @@ export class ChoerodonPlugin {
         ? `产出文档必须放在 ${context.docTarget} 下，不要写到仓库根或 .dsh。`
         : '本次不要求产出文档目录，按需在仓库内合适位置存放即可。',
       '只做本地提交，不要 push、不要 merge、不要 reset --hard；推送与合并由人执行。',
+      `需要推进工作项状态（如开发完成置为「待测试」）或改经办人时，调用 choerodon_update 工具，issue 传 ${issueNum}；不要让人回猪齿鱼网页操作。`,
       ...await this.workStyleTail(this.promptOptionsOf(input)),
     ]
       .filter(Boolean)
@@ -4180,10 +4188,23 @@ export class ChoerodonPlugin {
     const repoDir = resolve(String(repoPath))
     const workDir = resolve(String(worktreePath))
 
-    // 从工作项「创建会话」一律新建，哪怕同分支已有会话正在执行也不复用：
-    // 复用会让第二次创建跳回旧会话，用户以为开了新的，实际回到正在跑的那个。
-    // 想回到已有会话走面板上的「打开会话」，它读 worktrees 绑定，与这里无关。
-    // 旧映射只清账本不删会话本身，随后 rememberSession 把绑定指向这次新建的会话。
+    // 同一条分支这次运行里已经建过会话才复用。用户把对话删掉/归档了、
+    // 或者 DSH 重启过（内存里没有句柄），都按「新建一个对话」处理。
+    // 归档集只能挡住「归档」这一种消失方式；会话被「删除会话」清掉时归档集里
+    // 反而没有它（删除会顺手把归档标记一起摘掉），所以这里必须按会话是否真的还存在
+    // 来判断，否则删掉的会话会被这条映射重新捡回来。
+    const archived = new Set(this.ctx.get('workspaceRegistry')?.archivedSessionIds ?? [])
+    if (known && this.sessions.has(known) && !archived.has(known) && await this.sessionExists(known)) {
+      // 旧版本建的会话没登记过工作区，这里补一次。
+      const attached = await this.attachWorkspaceSession(repoDir, known)
+      return {
+        sessionId: known,
+        title: this.state.issueSessionTitles?.[known] ?? '',
+        reused: true,
+        workspaceId: attached.workspaceId ?? '',
+        workspaceError: attached.error ?? '',
+      }
+    }
     if (known && this.sessions.has(known)) this.forgetSession(known)
 
     const sessionId = randomUUID()
@@ -4426,7 +4447,14 @@ export class ChoerodonPlugin {
     if (promptOptions.testEnvId) {
       const env = await this.plainTestEnv(promptOptions.testEnvId)
       if (env) {
-        lines.push(`【测试环境】已选择环境「${env.name}」，测试地址 ${env.baseUrl}（认证方式 ${env.authMode}）。需要真实环境验证时用该地址；若实体数据在环境中不存在，按当前实体信息自行造测试数据（该环境已配置数据库/Redis 连接，凭据从本地测试环境配置读取，不要回问我）。`)
+        const redisHint = env.redis?.nodes?.length
+          ? `Redis ${env.redis.nodes.join('、')}（${env.redis.username ? `用户 ${env.redis.username}，` : ''}${env.redis.password ? '有密码，' : ''}db ${env.redis.db ?? 0}）`
+          : ''
+        const dbHint = env.database?.type && env.database.type !== 'none'
+          ? `数据库 ${env.database.type} ${env.database.host}:${env.database.port}/${env.database.database}`
+          : ''
+        const resources = [dbHint, redisHint].filter(Boolean).join('；')
+        lines.push(`【测试环境】已选择环境「${env.name}」，测试地址 ${env.baseUrl}（认证方式 ${env.authMode}）。需要真实环境验证时用该地址；若实体数据在环境中不存在，按当前实体信息自行造测试数据（该环境已配置${resources || '连接信息'}，凭据从本地测试环境配置读取，不要回问我）。`)
       } else {
         lines.push('【测试环境】所选环境已不存在，请到猪齿鱼面板重新选择；本次按未选择处理。')
       }
@@ -4473,6 +4501,7 @@ export class ChoerodonPlugin {
       ...images.map((url) => `- ${url}`),
       '',
       '---',
+      '改状态或改经办人直接跟我说，例如「置为待测试」；我会调用 `choerodon_update`，不用回猪齿鱼网页点。',
     ]
     const tail = await this.workStyleTail(promptOptions ?? { testEnvId: '', modifyFrontend: false })
     return [...lines.filter((line) => line !== null), ...tail].join('\n')
@@ -4643,12 +4672,19 @@ export class ChoerodonPlugin {
 
   async saveTestEnvs(items) {
     const target = this.testEnvFile()
+    // 目录由插件启动时建，但独立调用（探测、脚本）可能先落地文件，缺目录就直接补上。
+    await mkdir(dirname(target), { recursive: true })
     const temp = `${target}.${randomUUID()}.tmp`
     await writeFile(temp, JSON.stringify({ version: 1, items }, null, 2), { mode: 0o600 })
     await rename(temp, target)
   }
 
-  /** 对外只给脱敏视图，密码/token/连接串一律不下发。 */
+  /**
+   * 对外只给脱敏视图：密码/token/连接串一律不下发。
+   *
+   * <p>Redis 除节点与「有没有密码」之外还要给 {@code db}：不同库上的键空间完全隔离，
+   * 界面得让人看清当前配的是哪一号库，编辑时也要能把旧值带回来。</p>
+   */
   maskedEnv(env) {
     return {
       id: String(env.id ?? ''),
@@ -4663,12 +4699,21 @@ export class ChoerodonPlugin {
             host: String(env.database.host ?? ''),
             port: Number(env.database.port ?? 0),
             database: String(env.database.database ?? ''),
+            hasPassword: Boolean(env.database.password),
+            username: String(env.database.username ?? ''),
           }
         : { type: 'none', configured: false },
       redis: Array.isArray(env.redis?.nodes) && env.redis.nodes.length
-        ? { configured: true, nodes: env.redis.nodes.map(String), hasPassword: Boolean(env.redis.password) }
-        : { configured: false, nodes: [], hasPassword: false },
+        ? {
+            configured: true,
+            nodes: env.redis.nodes.map(String),
+            hasPassword: Boolean(env.redis.password),
+            username: String(env.redis.username ?? ''),
+            db: Number.isInteger(env.redis.db) ? env.redis.db : 0,
+          }
+        : { configured: false, nodes: [], hasPassword: false, username: '', db: 0 },
       createdAt: Number(env.createdAt ?? 0),
+      updatedAt: Number(env.updatedAt ?? 0),
     }
   }
 
@@ -4676,7 +4721,13 @@ export class ChoerodonPlugin {
     return { items: (await this.loadTestEnvs()).map((env) => this.maskedEnv(env)) }
   }
 
-  /** 新增或更新一个测试环境，返回脱敏后的条目。编辑时凭据留空表示沿用旧值。 */
+  /**
+   * 新增或更新一个测试环境，返回脱敏后的条目。编辑时凭据留空表示沿用旧值。
+   *
+   * <p>Redis 段支持：多节点、用户名（Redis 6 ACL 的 AUTH user pass）、密码、库号（SELECT n）。
+   * 界面上「密码」是普通输入框而不是按节点开关出来的可选项——以前只有在填了节点时
+   * 才会渲染密码行，节点为空就填不了密码，这一版把它固定露出。</p>
+   */
   async saveTestEnv(input = {}) {
     const name = String(input.name ?? '').trim()
     const baseUrl = String(input.baseUrl ?? '').trim()
@@ -4702,6 +4753,7 @@ export class ChoerodonPlugin {
       password,
       bearerToken,
       createdAt: Number(old.createdAt ?? 0) || Date.now(),
+      updatedAt: Date.now(),
     }
     const db = input.database && typeof input.database === 'object' ? input.database : null
     if (db && ['mysql', 'oracle', 'gaussdb', 'postgresql'].includes(db.type)) {
@@ -4716,9 +4768,12 @@ export class ChoerodonPlugin {
     }
     const redis = input.redis && typeof input.redis === 'object' ? input.redis : null
     if (redis && Array.isArray(redis.nodes) && redis.nodes.length) {
+      const dbIndex = Number(redis.db)
       env.redis = {
         nodes: redis.nodes.map((node) => String(node).slice(0, 200)),
+        username: String(redis.username ?? '') || String(old.redis?.username ?? ''),
         password: String(redis.password ?? '') || String(old.redis?.password ?? ''),
+        db: Number.isInteger(dbIndex) && dbIndex >= 0 && dbIndex <= 15 ? dbIndex : 0,
       }
     }
 
@@ -4745,7 +4800,7 @@ export class ChoerodonPlugin {
     return (await this.loadTestEnvs()).find((row) => String(row.id) === key) ?? null
   }
 
-  /** 带超时的 fetch 探活，网关/数据库/Redis 都用不同实现，这里只统一计时。 */
+  /** 带超时的探活统一计时，网关/数据库/Redis 都用不同实现。 */
   async timed(operation, ms = 5000) {
     const started = Date.now()
     try {
@@ -4813,7 +4868,14 @@ export class ChoerodonPlugin {
     })
   }
 
-  /** Redis：对每个节点发 PING，任一节点不通则整项判失败，避免"超时"却报成功。 */
+  /**
+   * Redis：对每个节点发 AUTH（可选）→ SELECT n（可选）→ PING，任一节点不通则整项判失败，
+   * 避免「超时」却报成功。
+   *
+   * <p>用的是 RESP 命令行协议而不是 ioredis：连通性探测只需要这三个命令，
+   * 拉一个客户端依赖进来不划算。密码里有空格或特殊字符时走 RESP 批量字符串（$n），
+   * 不走 inline 空格分隔——inline 形式会把带空格的密码拆成两个参数，AUTH 直接失败。</p>
+   */
   async checkRedis(redis) {
     return this.timed(async () => {
       const nodes = Array.isArray(redis?.nodes) ? redis.nodes : []
@@ -4835,12 +4897,33 @@ export class ChoerodonPlugin {
               socket.destroy()
               error ? reject(error) : resolve(text)
             }
+            // 简单命令用 inline 形式就够；带空格/引号的值改走 RESP 批量串。
+            const inline = (parts) => `${parts.join(' ')}\r\n`
+            const bulk = (parts) => `*${parts.length}\r\n${parts.map((part) => `$${Buffer.byteLength(String(part))}\r\n${part}\r\n`).join('')}`
+            const safe = (parts) => (parts.some((part) => /[\s"']/.test(String(part))) ? bulk(parts) : inline(parts))
             socket.on('connect', () => {
-              socket.write(redis.password ? `AUTH ${redis.password}\r\nPING\r\n` : 'PING\r\n')
+              const lines = []
+              if (redis.username && redis.password) lines.push(safe(['AUTH', redis.username, redis.password]))
+              else if (redis.password) lines.push(safe(['AUTH', redis.password]))
+              const db = Number(redis.db)
+              if (Number.isInteger(db) && db > 0) lines.push(inline(['SELECT', String(db)]))
+              lines.push(inline(['PING']))
+              socket.write(lines.join(''))
             })
             socket.on('data', (chunk) => {
               buffer += chunk.toString()
-              if (buffer.includes('+PONG')) finish(null, 'PONG')
+              // RESP 的错误回复以 '-' 开头（-WRONGPASS / -NOAUTH / -ERR / -NOPERM…）。
+              // 按行找而不是匹配固定几条：Redis 6 的 ACL 报错文案和 5 不一样，漏一条就会
+              // 把「密码错」报成「通」——后面 PING 是 +PONG，看起来一切正常。
+              const errorLine = buffer.split('\r\n').find((row) => row.startsWith('-'))
+              if (errorLine) {
+                finish(new Error(errorLine.slice(1)))
+                return
+              }
+              if (buffer.includes('+PONG')) {
+                const db = Number(redis.db)
+                finish(null, Number.isInteger(db) && db > 0 ? `PONG（db ${db}）` : 'PONG')
+              }
             })
             socket.on('timeout', () => finish(new Error('PING 超时')))
             socket.on('error', (error) => finish(error))
@@ -4900,7 +4983,7 @@ export class ChoerodonPlugin {
       // 把「本次进程里到底有哪些能力」报给界面，两边对不上就能当场看出来。
       host: {
         version: HOST_VERSION,
-        features: ['worklog', 'activity', 'inbox', 'attachment', 'attachment-download', 'subissue', 'links', 'search', 'dict', 'fields', 'type'],
+        features: ['worklog', 'activity', 'inbox', 'attachment', 'attachment-download', 'subissue', 'links', 'search', 'dict', 'fields', 'type', 'companion', 'skills', 'test-env'],
         startedAt: this.startedAt,
       },
     }
@@ -4923,6 +5006,163 @@ async function dispatch(plugin, req, res) {
   if (method === 'POST' && path === '/test-environments/check') {
     const body = await readBody(req)
     return replyJson(res, 200, await plugin.checkTestEnv(body?.id, body?.checks))
+  }
+  if (method === 'GET' && path === '/companion/info') return replyJson(res, 200, plugin.companionInfo())
+  if (method === 'GET' && path === '/skills') {
+    // 平台 AI 伙伴的技能目录（组织+项目维度）；没装 cagent 时返回空表，不报错。
+    return replyJson(res, 200, { skills: await plugin.skillCatalog({ force: url.searchParams.get('force') === '1' }) })
+  }
+  if (method === 'GET' && path === '/skills/content') {
+    return replyJson(res, 200, await plugin.skillDetail(url.searchParams.get('skillId')))
+  }
+  // AI 伙伴自己的会话：列表/新建/读取/重命名/清空/删除，都落本机文件。
+  if (method === 'GET' && path === '/companion/sessions') {
+    return replyJson(res, 200, { sessions: await plugin.listCompanionSessions() })
+  }
+  if (method === 'GET' && path === '/companion/sessions/get') {
+    return replyJson(res, 200, { session: await plugin.readCompanionSession(url.searchParams.get('id')) })
+  }
+  if (method === 'POST' && path === '/companion/sessions/new') {
+    const body = await readBody(req)
+    // 允许建会话时就绑定工作项与技能：从工作项抽屉开会话走这条。
+    return replyJson(res, 200, {
+      session: await plugin.createCompanionSession({ title: body?.title, issue: body?.issue, skill: body?.skill }),
+    })
+  }
+  if (method === 'POST' && path === '/companion/sessions/rename') {
+    const body = await readBody(req)
+    return replyJson(res, 200, await plugin.renameCompanionSession(body?.id, body?.title))
+  }
+  if (method === 'POST' && path === '/companion/sessions/clear') {
+    const body = await readBody(req)
+    return replyJson(res, 200, await plugin.clearCompanionSession(body?.id))
+  }
+  if (method === 'POST' && path === '/companion/kickoff') {
+    /*
+     * 从工作项「选技能即开始」：建会话 + 跑第一轮，全在这一次请求里完成。
+     *
+     * <p>以前是客户端「先建会话、再读会话、再发第一轮」三步，React 一重渲染就把
+     * effect 的 cancelled 置真，第一轮被跳过，留下一个 0 条消息的空会话。
+     * 把这段搬到宿主，客户端只负责渲染事件流，时序问题就不存在了。</p>
+     */
+    const body = await readBody(req)
+    const issue = body?.issue && typeof body.issue === 'object' ? body.issue : null
+    const skill = body?.skill && typeof body.skill === 'object' ? body.skill : null
+    const controller = new AbortController()
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-store',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    })
+    let session = null
+    try {
+      session = await plugin.createCompanionSession({
+        title: [text(issue?.num, 60), text(skill?.name, 120)].filter(Boolean).join(' · ') || '新对话',
+        issue,
+        skill,
+      })
+      // 连接断了不中止：这一轮挂在会话语义上，切页签/切会话都不该杀掉它。
+      plugin.trackCompanionRun(session.id, controller)
+      sseWrite(res, { t: 'session', id: session.id, title: session.title })
+      const summary = text(issue?.summary, 200)
+      const prompt = text(body?.prompt, 2000) || (skill?.name
+        ? `现在用「${text(skill.name, 120)}」技能开始处理工作项 ${text(issue?.num, 60)}${summary ? `（${summary}）` : ''}。`
+          + '按这个技能的步骤直接做完：先读工作项详情与截图，再产出结果；只有技能要求先交我审阅、或者必须由我拍板的地方才停下来问。'
+        : `请处理工作项 ${text(issue?.num, 60)}${summary ? `（${summary}）` : ''}：先读工作项详情与截图，再按需要产出结果。`)
+      await plugin.companionChat({
+        sessionId: session.id,
+        message: prompt,
+        skill: text(skill?.code, 120),
+        res,
+        signal: controller.signal,
+      })
+    } catch (error) {
+      sseWrite(res, { t: 'error', message: error instanceof Error ? error.message : '开工失败' })
+    } finally {
+      if (session) plugin.untrackCompanionRun(session.id)
+      if (!res.writableEnded) res.end()
+    }
+    return
+  }
+  if (method === 'POST' && path === '/companion/sessions/delete') {
+    // 真删文件，不做软删：用户说「删除我不要的 session」就是要它消失。
+    const body = await readBody(req)
+    return replyJson(res, 200, await plugin.deleteCompanionSession(body?.id))
+  }
+  if (method === 'GET' && path === '/companion/image') {
+    // 会话里记着图片引用，这里按 attachmentId 找回来给面板做缩略图。
+    const ref = await plugin.findCompanionImage(url.searchParams.get('id'))
+    if (!ref) return replyJson(res, 404, { message: '图片不存在' })
+    const attachments = plugin.ctx.get('attachments')
+    if (!attachments?.readImage) return replyJson(res, 501, { message: '当前 profile 没有附件服务' })
+    const stored = await attachments.readImage(ref)
+    res.writeHead(200, {
+      'Content-Type': stored.ref.mediaType,
+      'Content-Length': stored.data.length,
+      'Cache-Control': 'private, max-age=600',
+    })
+    res.end(Buffer.from(stored.data))
+    return
+  }
+  if (method === 'GET' && path === '/companion/export/download') {
+    const name = text(url.searchParams.get('name'), 200)
+    if (!name.includes('.xlsx') || name.includes('..') || /[\\/]/.test(name)) {
+      return replyJson(res, 400, { message: '文件名不合法' })
+    }
+    let data
+    try {
+      data = await readFile(join(companionExportDir(), name))
+    } catch {
+      return replyJson(res, 404, { message: '文件不存在' })
+    }
+    res.writeHead(200, {
+      'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name)}`,
+      'Content-Length': data.length,
+      'Cache-Control': 'no-store',
+    })
+    res.end(data)
+    return
+  }
+  if (method === 'POST' && path === '/companion/chat') {
+    // 一次 POST 换一条 SSE 事件流：增量、工具调用、报错都即时推给面板。
+    const body = await readBody(req)
+    const sessionKey = text(body?.sessionId, 64)
+    if (sessionKey && plugin.isCompanionRunning(sessionKey)) {
+      return replyJson(res, 409, { message: '这个会话的上一轮还在跑，等它结束或先点「停止」' })
+    }
+    const controller = new AbortController()
+    // 连接断开不再等于取消：切页签、切会话、刷新页面都不该杀掉正在跑的一轮。
+    // 只有 /companion/sessions/stop 或删除会话会 abort。
+    if (sessionKey) plugin.trackCompanionRun(sessionKey, controller)
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-store',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    })
+    try {
+      await plugin.companionChat({
+        sessionId: body?.sessionId,
+        message: body?.message,
+        messages: body?.messages,
+        skill: body?.skill,
+        res,
+        signal: controller.signal,
+      })
+    } catch (error) {
+      sseWrite(res, { t: 'error', message: error instanceof Error ? error.message : 'AI 伙伴调用失败' })
+    } finally {
+      if (sessionKey) plugin.untrackCompanionRun(sessionKey)
+      if (!res.writableEnded) res.end()
+    }
+    return
+  }
+  if (method === 'POST' && path === '/companion/sessions/stop') {
+    // 显式停止：面板上的「停止」按钮走这里，和连接是否还在无关。
+    const body = await readBody(req)
+    return replyJson(res, 200, { ok: plugin.abortCompanionRun(body?.id), id: text(body?.id, 64) })
   }
   if (method === 'GET' && path === '/session-brief') {
     // 会话第一次发消息之前日志是空的，界面靠这条摘要把工作项填进输入框。
@@ -5205,6 +5445,1200 @@ async function dispatch(plugin, req, res) {
   return replyJson(res, 404, { message: '未知接口' })
 }
 
+/* ------------------------------------------------------------------ *
+ * AI 伙伴：面板里那个能查、能改猪齿鱼的对话助手。
+ *
+ * 复用宿主服务：ctx.llm 负责模型调用与流式增量，ctx.agentDefaultModel 给出
+ * 当前默认模型；工具表直接来自本插件已经注册的那批 choerodon_* 工具，
+ * 所以面板对话和会话里模型用的工具永远同一套，不会两边行为不一致。
+ * 传输走 SSE（一条 fetch 换一条事件流），前端边收边渲染，不用轮询。
+ * ------------------------------------------------------------------ */
+
+/**
+ * 一轮对话里最多走几步（一步 = 一次模型调用）。技能流程经常要「查详情 → 查评论 → 查关联 → 建子任务」，
+ * 6 步很容易在中途到顶；这里放到 12 步，仍然有硬上限防止死循环。
+ */
+const COMPANION_MAX_ROUNDS = 12
+/**
+ * 输出被 max-tokens 截断时自动续写的次数。
+ *
+ * <p>以前这里写死 4096 并且把 `max-tokens` 当成正常结束：测试工程师这类技能要吐 15 列 CSV 用例，
+ * 一截断就只剩空白回答（用户看到的就是「任务执行不完整」）。现在不再强塞输出上限，交给模型自己的默认值；
+ * 真的到上限就自动续写，续写次数到顶才停，并在正文末尾留下说明。</p>
+ */
+const COMPANION_CONTINUATIONS = 2
+const COMPANION_HISTORY = 30
+const SKILL_TTL = 10 * 60 * 1000
+const SKILL_PROMPT_LIMIT = 14000
+/** 不出现在 AI 伙伴工具表里的名字：不可逆或与仓库相关的动作只让人自己在面板里做。 */
+const COMPANION_EXCLUDED = new Set(['choerodon_delete_issue', 'choerodon_worktree'])
+
+function sseWrite(res, payload) {
+  if (res.writableEnded || res.destroyed) return
+  // 客户端中途断开后 socket 上的 error 没人接会冒到进程级；第一次写时兜住。
+  if (!res.__choerodonSseGuarded) {
+    res.__choerodonSseGuarded = true
+    if (typeof res.on === 'function') res.on('error', () => {})
+  }
+  try {
+    res.write(`data: ${JSON.stringify(payload)}\n\n`)
+  } catch {}
+}
+
+/** 一条用户消息。适配器只读 role 与 content，id/source 是宿主接口要求的固定形状。 */
+function companionUserMessage(value) {
+  return {
+    id: randomUUID(),
+    role: 'user',
+    content: [{ type: 'text', text: String(value).slice(0, 8000) }],
+    source: { kind: 'user' },
+  }
+}
+
+function companionAssistantMessage(content, provider, model) {
+  return { id: randomUUID(), role: 'assistant', content, source: { kind: 'model', provider, model } }
+}
+
+function companionToolMessage(callId, value, isError) {
+  return {
+    id: randomUUID(),
+    role: 'tool',
+    source: { kind: 'tool', callId },
+    toolCallId: callId,
+    content: [{ type: 'text', text: String(value).slice(0, 20000) }],
+    ...(isError ? { isError: true } : {}),
+  }
+}
+
+function parseToolArguments(raw) {
+  if (!raw) return {}
+  try {
+    const value = JSON.parse(raw)
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+  } catch {
+    return {}
+  }
+}
+
+/** 工具调用在界面上显示成一句人话，而不是一串函数名。 */
+function companionToolLabel(name, input) {
+  const issue = text(input?.issue, 80)
+  switch (name) {
+    case 'choerodon_board': return input?.mine === false ? '查看全部看板' : '查看我的看板'
+    case 'choerodon_issue': return `读取工作项 ${issue}`
+    case 'choerodon_search': return `搜索「${text(input?.keyword, 60) || '全部'}」`
+    case 'choerodon_update': {
+      const bits = [input?.status && `改状态为${input.status}`, input?.assignee && `改经办人为${input.assignee}`, input?.clearAssignee && '清空经办人']
+      return `修改 ${issue}：${bits.filter(Boolean).join('、') || '未指定字段'}`
+    }
+    case 'choerodon_comment': return input?.body ? `给 ${issue} 写评论` : `读 ${issue} 的评论`
+    case 'choerodon_create_issue': return input?.copyFrom ? `复制 ${input.copyFrom} 建新单` : `新建任务「${text(input?.summary, 40) || ''}」`
+    case 'choerodon_estimate': return `改 ${issue} 的工时`
+    case 'choerodon_worklog': return input?.workTime ? `给 ${issue} 登记工时` : `读 ${issue} 的工时日志`
+    case 'choerodon_activity': return `读 ${issue} 的操作记录`
+    case 'choerodon_update_fields': return `改 ${issue} 的字段`
+    case 'choerodon_dict': return '读项目字典'
+    case 'choerodon_inbox': return '看未读与新任务'
+    case 'choerodon_attachment_url': return `取 ${issue} 的附件下载地址`
+    case 'choerodon_issue_image': return input?.index ? `看 ${issue} 的第 ${input.index} 张截图` : `找 ${issue} 的截图`
+    case 'choerodon_export_excel': return `生成 Excel ${text(input?.fileName, 60) || '测试用例'}`
+    case 'use_skill': return `加载技能 ${text(input?.code, 60)}`
+    default: return name
+  }
+}
+
+/** 工具结果压成一行摘要，完整结果仍然整份交回模型。 */
+function companionToolSummary(name, value) {
+  try {
+    if (name === 'choerodon_board') {
+      const lanes = Array.isArray(value?.lanes) ? value.lanes : []
+      const total = lanes.reduce((sum, lane) => sum + (Number(lane?.total) || 0), 0)
+      return `${lanes.length} 个状态、${total} 条任务`
+    }
+    if (name === 'choerodon_update' && value?.current) {
+      return `${value.current.num} 现在是 ${value.current.status || '-'}，经办人 ${value.current.assignee || '未分配'}`
+    }
+    if (name === 'choerodon_issue' && value?.detail) {
+      const detail = value.detail
+      return `${detail.num} ${detail.summary}（${detail.statusName || '-'} / ${detail.assigneeName || '未分配'}）`
+    }
+    if (name === 'choerodon_create_issue') {
+      const created = value?.detail ?? value
+      return created?.num ? `已建 ${created.num} ${created.summary ?? ''}`.trim() : '已建单'
+    }
+    if (name === 'choerodon_comment' && value?.comment) return '评论已发出'
+  } catch {}
+    if (name === 'use_skill') return `已加载：${value?.skill || value?.code || '技能'}`
+    const raw = JSON.stringify(value ?? null)
+  return raw.length > 160 ? `${raw.slice(0, 160)}…` : raw
+}
+
+/**
+ * AI 伙伴的系统提示：说清身份、当前项目上下文、以及「先查再答、只做被要求的事」。
+ * 时间与项目名都现取，避免模型拿旧上下文回答今天的问题。
+ */
+ChoerodonPlugin.prototype.companionSystemPrompt = function companionSystemPrompt() {
+  const organization = (this.state.organizations ?? []).find((row) => row.id === this.state.tenantId)
+  const project = (this.state.projects ?? []).find((row) => row.id === this.state.projectId)
+  const user = this.state.user ?? {}
+  const now = new Date().toLocaleString('zh-CN', { hour12: false })
+  return [
+    '你是「猪齿鱼 AI 伙伴」，嵌在 DeepSeek Harness 的猪齿鱼面板里，帮用户处理当前项目的研发协作。',
+    `当前时间：${now}。组织：${organization?.name || '未选择'}。项目：${project?.name || '未选择'}。登录人：${user.realName || user.loginName || '未知'}。`,
+    '',
+    '规则：',
+    '1. 只用中文回答。先给结论，再给必要的细节；用短列表，不要长篇大论。',
+    '2. 项目里的事实（任务、状态、经办人、工时、评论、操作记录、字典）必须先调用工具查，不许凭记忆编；查不到就直说查不到。',
+    '3. 只有用户明确要求时才改数据（改状态、改经办人、写评论、建单、登记工时、改预估）。一次只做被要求的那件事，做完复述「编号 + 新状态 / 新内容」。',
+    '4. 用户给的是工作项编号（如 PROJ-123）就直接用；没给就先 choerodon_board 或 choerodon_search 找，别猜编号。',
+    '5. 工具报错要如实说明原因，不要假装成功，也不要换参数重复同一个失败调用。',
+    '6. 删除工作项、建 Git 分支这类动作不归你做：告诉用户在面板对应位置自己操作。',
+  ].join('\n')
+}
+
+/** 面板顶部要显示的那点信息：谁在回答、当前项目、能不能用。 */
+ChoerodonPlugin.prototype.companionInfo = function companionInfo() {
+  const selection = this.ctx.get('agentDefaultModel')?.currentSelection?.() ?? {}
+  const project = (this.state.projects ?? []).find((row) => row.id === this.state.projectId)
+  return {
+    loggedIn: Boolean(this.state.token),
+    project: project?.name ?? '',
+    provider: text(selection.provider, 64),
+    model: text(selection.model, 128),
+    toolCount: (this.companionTools ?? []).length,
+    ready: Boolean(this.ctx.get('llm')?.stream) && Boolean(this.state.token),
+  }
+}
+
+/**
+ * 技能正文里的 `c7n` 是平台自带的命令行，本环境没有；把这层对应关系写给模型，
+ * 免得它照着技能里的命令去调一个不存在的工具。
+ */
+const SKILL_TOOL_MAP = [
+  ['c7n issue search -k <编号>', 'choerodon_search({ keyword: "<编号>" })'],
+  ['c7n issue detail <issueId>', 'choerodon_issue({ issue: "<issueId 或编号>" })'],
+  ['c7n issue comment list <issueId>', 'choerodon_comment({ issue })（不传 body）'],
+  ['c7n issue comment add <issueId> --markdown "…"', 'choerodon_comment({ issue, body, markdown: true })'],
+  ['c7n issue status list <issueId>', 'choerodon_issue({ issue }) 返回的 transitions'],
+  ['c7n issue status set <issueId> <状态ID或名称>', 'choerodon_update({ issue, status })'],
+  ['c7n issue update <issueId> --assignee <用户ID>', 'choerodon_update({ issue, assignee })'],
+  ['c7n issue sub-types <issueId>', 'choerodon_dict() 的 issueTypes'],
+  ['c7n issue create-sub <父issueId> <类型ID> --summary …', 'choerodon_create_issue({ parentIssueId, issueTypeId, summary })'],
+  ['c7n issue create …', 'choerodon_create_issue(…)'],
+  ['c7n issue update <issueId> --estimate …', 'choerodon_estimate({ issue, estimateTime }) / choerodon_update_fields'],
+  ['c7n issue worklog …', 'choerodon_worklog({ issue, workTime })'],
+  ['c7n issue activity …', 'choerodon_activity({ issue })'],
+  ['c7n issue 截图 / 附件图片（看图、认界面）', 'choerodon_issue_image({ issue, index })'],
+  ['c7n testcase export / 生成 Excel 测试用例', 'choerodon_export_excel({ csv, fileName, sheetName })'],
+].map(([command, tool]) => `| \`${command}\` | ${tool} |`).join('\n')
+
+/**
+ * 平台「AI 伙伴」的技能目录：组织+项目下的 /cagent/v1/.../skills。
+ * 技能是带 frontmatter 的 SKILL.md（正文里写流程与检查点），选哪个就注入哪个。
+ * @returns {Promise<Array<{ id: string, code: string, name: string, description: string, type: string, version: string }>>}
+ */
+ChoerodonPlugin.prototype.skillCatalog = async function skillCatalog({ force = false } = {}) {
+  const tenantId = this.state.tenantId
+  const projectId = this.state.projectId
+  if (!tenantId || !projectId) throw new Error('请先选择组织与项目')
+  const key = `${tenantId}:${projectId}`
+  const cached = this.skillCatalogCache
+  if (!force && cached && cached.key === key && Date.now() - cached.at < SKILL_TTL) return cached.list
+  let payload
+  try {
+    payload = await this.requestJson(
+      `/cagent/v1/organizations/${encodeURIComponent(tenantId)}/projects/${encodeURIComponent(projectId)}/skills?page=0&size=100`,
+      { tenantId },
+    )
+  } catch {
+    // 组织没装 cagent / 没权限时给空表：技能是增强项，不能把面板拖挂。
+    this.skillCatalogCache = { key, at: Date.now(), list: [] }
+    return []
+  }
+  const list = (Array.isArray(payload?.content) ? payload.content : [])
+    .filter((row) => row && (row.skillId || row.skillCode))
+    .filter((row) => row.enabledFlag !== 0 && String(row.skillStatus ?? '').toUpperCase() !== 'DISABLED')
+    .map((row) => ({
+      id: String(row.skillId ?? ''),
+      code: String(row.skillCode ?? ''),
+      name: text(row.skillName ?? row.skillCode, 120),
+      description: text(row.description ?? '', 600),
+      type: String(row.skillType ?? 'SKILL'),
+      version: String(row.currentVersionNum ?? ''),
+    }))
+  this.skillCatalogCache = { key, at: Date.now(), list }
+  return list
+}
+
+/**
+ * 读一个技能的 SKILL.md 正文（列表接口不返回正文，详情才有）。
+ * @param {string} skillId - 技能 id。
+ */
+ChoerodonPlugin.prototype.skillDetail = async function skillDetail(skillId) {
+  const id = text(skillId, 64)
+  if (!/^\d{6,}$/.test(id)) throw new Error('技能 id 不合法')
+  this.skillDetailCache ??= new Map()
+  const cached = this.skillDetailCache.get(id)
+  if (cached && Date.now() - cached.at < SKILL_TTL) return cached.value
+  const tenantId = this.state.tenantId
+  const projectId = this.state.projectId
+  if (!tenantId || !projectId) throw new Error('请先选择组织与项目')
+  const payload = await this.requestJson(
+    `/cagent/v1/organizations/${encodeURIComponent(tenantId)}/projects/${encodeURIComponent(projectId)}/skills/${encodeURIComponent(id)}`,
+    { tenantId },
+  )
+  const value = {
+    id,
+    code: String(payload?.skillCode ?? ''),
+    name: text(payload?.skillName, 120),
+    description: text(payload?.description, 600),
+    version: String(payload?.currentVersionNum ?? ''),
+    markdown: String(payload?.skillMdContent ?? ''),
+  }
+  this.skillDetailCache.set(id, { at: Date.now(), value })
+  return value
+}
+
+/** 把技能正文拼成系统提示的一节：去 frontmatter、带上「c7n 命令怎么落地」的对照表。 */
+ChoerodonPlugin.prototype.companionSkillPrompt = function companionSkillPrompt(skill) {
+  const body = String(skill?.markdown ?? '')
+    .replace(/^\uFEFF/, '')
+    .replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '')
+    .trim() || String(skill?.description ?? '').trim()
+  return [
+    `## 当前启用的技能：${skill?.name || skill?.code || '未命名技能'}${skill?.code ? `（${skill.code}）` : ''}`,
+    '下面这段是平台里这个技能的完整说明。按它的步骤、顺序与检查点执行；它要求先交人审阅/确认的步骤必须照做，不许跳过。',
+    '',
+    body.slice(0, SKILL_PROMPT_LIMIT),
+    '',
+    '## 技能里的 c7n 命令在这里怎么落地',
+    '`c7n` 是平台自带的命令行，本环境没有这个可执行文件。请用猪齿鱼工具完成同样的事，语义一一对应：',
+    '',
+    '| 技能里的命令 | 用这里的工具 |',
+    '|---|---|',
+    SKILL_TOOL_MAP,
+    '',
+    '技能里涉及本环境没有工具的动作（部署、流水线、知识库、飞书文档、Git 推送等），直接说明这一步要在猪齿鱼网页端或本机终端完成，不要假装做过。',
+    '截图用 `choerodon_issue_image` 真的读进对话再看；测试用例要 Excel 就用 `choerodon_export_excel` 生成 .xlsx（面板里可下载），不要只说「已生成」而不调用它。',
+  ].join('\n')
+}
+
+/**
+ * 把技能目录压成系统提示里的索引：只给「编码 + 名字 + 什么时候用」，
+ * 正文等模型真的要用时再通过 use_skill 拉，避免每轮都塞进 8 份 SKILL.md。
+ */
+function companionSkillIndex(catalog) {
+  return catalog
+    .map((row) => `- \`${row.code}\`（${row.name}）：${row.description || '无说明'}`)
+    .join('\n')
+}
+
+/* ---------------- AI 伙伴的会话（本机文件，不进 state.json） ---------------- *
+ * 一个会话一个文件：$DSH_HOME/choerodon-harness/companion/<id>.json，
+ * 另有一份 index.json 只放列表需要的元数据（标题、时间、条数），
+ * 列会话时不用把每个会话的正文都读一遍。
+ * 删除是真删文件；索引坏了能从目录里重建，正文丢了就真没了。
+ * -------------------------------------------------------------------------- */
+
+const COMPANION_SESSION_VERSION = 1
+/** 单个会话最多留多少条消息：面板对话是给人看的记录，不设上限会把文件撑大。 */
+const COMPANION_SESSION_LIMIT = 300
+const COMPANION_TITLE_MAX = 60
+const COMPANION_DEFAULT_TITLE = '新对话'
+
+/* ---------------- 截图与 Excel：AI 伙伴的「看」与「交付」 ---------------- *
+ * 截图：猪齿鱼描述里的图在公网桶（直链可读），附件里的图在私有桶（要换签名地址）。
+ *       两条路都取成字节后交给宿主的 attachments 存成图片引用，再作为 image 块喂给模型。
+ * Excel：不引第三方库，这里现写一个「只存储、不压缩」的 xlsx 包（zip + 五个 XML），
+ *       Excel / WPS / openpyxl 都能直接打开。
+ * -------------------------------------------------------------------------- */
+
+const EXPORT_MAX_CSV = 200_000
+const EXPORT_MAX_ROWS = 5_000
+const IMAGE_MAX_BYTES = 8 * 1024 * 1024
+const IMAGE_MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+
+function companionExportDir() {
+  return join(dataDir(), 'exports')
+}
+
+/** 中文文件名要留着，只把路径分隔符和 Windows 禁用字符换掉。 */
+function safeExportName(value, fallback = '测试用例') {
+  const base = String(value ?? '')
+    .replace(/\.xlsx$/i, '')
+    .replace(/[\\/:*?"<>|\r\n\t]+/g, ' ')
+    .trim()
+    .slice(0, 80)
+  return `${base || fallback}.xlsx`
+}
+
+/** 按魔数判断图片类型：OBS 的 content-type 有时是 application/octet-stream。 */
+function sniffImageMediaType(buffer, declared) {
+  const declaredType = String(declared ?? '').toLowerCase().split(';')[0].trim()
+  if (IMAGE_MEDIA_TYPES.has(declaredType)) return declaredType
+  if (buffer.length > 8 && buffer[0] === 0x89 && buffer[1] === 0x50) return 'image/png'
+  if (buffer.length > 3 && buffer[0] === 0xff && buffer[1] === 0xd8) return 'image/jpeg'
+  if (buffer.length > 6 && buffer.subarray(0, 3).toString('ascii') === 'GIF') return 'image/gif'
+  if (buffer.length > 12 && buffer.subarray(0, 4).toString('ascii') === 'RIFF' && buffer.subarray(8, 12).toString('ascii') === 'WEBP') return 'image/webp'
+  return ''
+}
+
+/** CSV 解析：支持引号字段、字段内逗号/换行、双引号转义（技能吐出来的 CSV 就长这样）。 */
+function parseCsv(raw) {
+  const source = String(raw ?? '').replace(/^\uFEFF/, '')
+  const rows = []
+  let row = []
+  let field = ''
+  let quoted = false
+  for (let index = 0; index < source.length; index += 1) {
+    const char = source[index]
+    if (quoted) {
+      if (char === '"') {
+        if (source[index + 1] === '"') {
+          field += '"'
+          index += 1
+        } else {
+          quoted = false
+        }
+      } else {
+        field += char
+      }
+      continue
+    }
+    if (char === '"') { quoted = true; continue }
+    if (char === ',') { row.push(field); field = ''; continue }
+    if (char === '\r') continue
+    if (char === '\n') { row.push(field); rows.push(row); row = []; field = ''; continue }
+    field += char
+  }
+  if (field.length || row.length) { row.push(field); rows.push(row) }
+  return rows.filter((cells) => cells.some((cell) => String(cell).trim() !== ''))
+}
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256)
+  for (let index = 0; index < 256; index += 1) {
+    let value = index
+    for (let bit = 0; bit < 8; bit += 1) value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1
+    table[index] = value >>> 0
+  }
+  return table
+})()
+
+function crc32(buffer) {
+  let crc = 0xffffffff
+  for (let index = 0; index < buffer.length; index += 1) {
+    crc = CRC_TABLE[(crc ^ buffer[index]) & 0xff] ^ (crc >>> 8)
+  }
+  return (crc ^ 0xffffffff) >>> 0
+}
+
+/** 只存储不压缩的 zip：xlsx 本来就不要求 deflate，省掉依赖也更不容易写坏。 */
+function zipStore(entries) {
+  const chunks = []
+  const central = []
+  let offset = 0
+  for (const entry of entries) {
+    const name = Buffer.from(entry.name, 'utf8')
+    const data = entry.data
+    const crc = crc32(data)
+    const local = Buffer.alloc(30)
+    local.writeUInt32LE(0x04034b50, 0)
+    local.writeUInt16LE(20, 4)
+    local.writeUInt16LE(0x0800, 6)
+    local.writeUInt16LE(0, 8)
+    local.writeUInt16LE(0, 10)
+    local.writeUInt16LE(0, 12)
+    local.writeUInt32LE(crc, 14)
+    local.writeUInt32LE(data.length, 18)
+    local.writeUInt32LE(data.length, 22)
+    local.writeUInt16LE(name.length, 26)
+    local.writeUInt16LE(0, 28)
+    chunks.push(local, name, data)
+
+    const record = Buffer.alloc(46)
+    record.writeUInt32LE(0x02014b50, 0)
+    record.writeUInt16LE(20, 4)
+    record.writeUInt16LE(20, 6)
+    record.writeUInt16LE(0x0800, 8)
+    record.writeUInt16LE(0, 10)
+    record.writeUInt16LE(0, 12)
+    record.writeUInt16LE(0, 14)
+    record.writeUInt32LE(crc, 16)
+    record.writeUInt32LE(data.length, 20)
+    record.writeUInt32LE(data.length, 24)
+    record.writeUInt16LE(name.length, 28)
+    record.writeUInt16LE(0, 30)
+    record.writeUInt16LE(0, 32)
+    record.writeUInt16LE(0, 34)
+    record.writeUInt16LE(0, 36)
+    record.writeUInt32LE(0, 38)
+    record.writeUInt32LE(offset, 42)
+    central.push(record, name)
+    offset += local.length + name.length + data.length
+  }
+  const centralSize = central.reduce((sum, item) => sum + item.length, 0)
+  const end = Buffer.alloc(22)
+  end.writeUInt32LE(0x06054b50, 0)
+  end.writeUInt16LE(0, 4)
+  end.writeUInt16LE(0, 6)
+  end.writeUInt16LE(entries.length, 8)
+  end.writeUInt16LE(entries.length, 10)
+  end.writeUInt32LE(centralSize, 12)
+  end.writeUInt32LE(offset, 16)
+  end.writeUInt16LE(0, 20)
+  return Buffer.concat([...chunks, ...central, end])
+}
+
+function columnLetters(index) {
+  let value = index + 1
+  let name = ''
+  while (value > 0) {
+    const rest = (value - 1) % 26
+    name = String.fromCharCode(65 + rest) + name
+    value = Math.floor((value - 1) / 26)
+  }
+  return name
+}
+
+function xmlEscape(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '')
+}
+
+/**
+ * 用「inlineStr」写单元格：不需要 sharedStrings，包更小也更好排错。
+ * 表头行加粗、冻结首行，列宽按内容粗估，打开就能看。
+ */
+function buildXlsx(rows, sheetName = '测试用例') {
+  const safeSheet = String(sheetName || '测试用例').replace(/[\\/*?:[\]]/g, ' ').slice(0, 31) || '测试用例'
+  const width = Math.max(...rows.map((cells) => cells.length), 1)
+
+  const sheetRows = rows.map((cells, rowIndex) => {
+    const height = rowIndex === 0 ? ' ht="20" customHeight="1"' : ''
+    const xmlCells = cells.map((cell, columnIndex) => {
+      const ref = `${columnLetters(columnIndex)}${rowIndex + 1}`
+      const value = String(cell ?? '')
+      if (value === '') return `<c r="${ref}"/>`
+      const style = rowIndex === 0 ? ' s="1"' : ''
+      return `<c r="${ref}" t="inlineStr"${style}><is><t xml:space="preserve">${xmlEscape(value)}</t></is></c>`
+    }).join('')
+    return `<row r="${rowIndex + 1}"${height}>${xmlCells}</row>`
+  }).join('')
+
+  const cols = Array.from({ length: width }, (_unused, index) => {
+    const widest = rows.reduce((max, cells) => Math.max(max, String(cells[index] ?? '').length), 0)
+    const columnWidth = Math.min(60, Math.max(10, Math.round(widest * 1.6 + 4)))
+    return `<col min="${index + 1}" max="${index + 1}" width="${columnWidth}" customWidth="1"/>`
+  }).join('')
+
+  const parts = {
+    '[Content_Types].xml':
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+      '<Default Extension="xml" ContentType="application/xml"/>' +
+      '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+      '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
+      '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
+      '</Types>',
+    '_rels/.rels':
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
+      '</Relationships>',
+    'xl/workbook.xml':
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+      `<sheets><sheet name="${xmlEscape(safeSheet)}" sheetId="1" r:id="rId1"/></sheets>` +
+      '</workbook>',
+    'xl/_rels/workbook.xml.rels':
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>' +
+      '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
+      '</Relationships>',
+    'xl/styles.xml':
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+      '<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>' +
+      '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>' +
+      '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>' +
+      '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+      '<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs>' +
+      '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>' +
+      '<dxfs count="0"/><tableStyles count="0"/>' +
+      '</styleSheet>',
+    'xl/worksheets/sheet1.xml':
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+      '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>' +
+      `<cols>${cols}</cols>` +
+      `<sheetData>${sheetRows}</sheetData>` +
+      '</worksheet>',
+  }
+  return zipStore(Object.entries(parts).map(([name, textValue]) => ({ name, data: Buffer.from(textValue, 'utf8') })))
+}
+
+function companionRoot() {
+  return join(dataDir(), 'companion')
+}
+
+function companionSessionId(value) {
+  const id = typeof value === 'string' ? value.trim() : ''
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) ? id : ''
+}
+
+function companionTitle(value, fallback = COMPANION_DEFAULT_TITLE) {
+  const title = String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, COMPANION_TITLE_MAX)
+  return title || fallback
+}
+
+ChoerodonPlugin.prototype.companionIndexPath = function companionIndexPath() {
+  return join(companionRoot(), 'index.json')
+}
+
+ChoerodonPlugin.prototype.companionSessionPath = function companionSessionPath(id) {
+  return join(companionRoot(), `${id}.json`)
+}
+
+/** 原子写：先写临时文件再 rename，避免半截 JSON 把会话弄坏。 */
+ChoerodonPlugin.prototype.writeCompanionJson = async function writeCompanionJson(target, value) {
+  await mkdir(dirname(target), { recursive: true })
+  const temp = `${target}.${randomUUID()}.tmp`
+  await writeFile(temp, JSON.stringify(value), { mode: 0o600 })
+  await rename(temp, target)
+}
+
+ChoerodonPlugin.prototype.writeCompanionIndex = async function writeCompanionIndex(sessions) {
+  await this.writeCompanionJson(this.companionIndexPath(), {
+    version: COMPANION_SESSION_VERSION,
+    sessions,
+  })
+}
+
+/** 索引缺失/损坏时，从会话文件重建：正文还在就能恢复列表。 */
+ChoerodonPlugin.prototype.rebuildCompanionIndex = async function rebuildCompanionIndex() {
+  const root = companionRoot()
+  let names = []
+  try {
+    names = (await readdir(root)).filter((name) => name.toLowerCase().endsWith('.json') && name !== 'index.json')
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+  }
+  const sessions = []
+  for (const name of names) {
+    const id = companionSessionId(name.replace(/\.json$/i, ''))
+    if (!id) continue
+    try {
+      const parsed = JSON.parse(await readFile(join(root, name), 'utf8'))
+      sessions.push({
+        id,
+        title: companionTitle(parsed?.title),
+        createdAt: Number(parsed?.createdAt) || 0,
+        updatedAt: Number(parsed?.updatedAt) || 0,
+        count: Array.isArray(parsed?.messages) ? parsed.messages.length : 0,
+      })
+    } catch {}
+  }
+  await this.writeCompanionIndex(sessions)
+  return sessions
+}
+
+ChoerodonPlugin.prototype.readCompanionIndex = async function readCompanionIndex() {
+  try {
+    const parsed = JSON.parse(await readFile(this.companionIndexPath(), 'utf8'))
+    if (parsed?.version === COMPANION_SESSION_VERSION && Array.isArray(parsed.sessions)) return parsed.sessions
+  } catch {}
+  return this.rebuildCompanionIndex()
+}
+
+/** 会话可选的绑定信息：从工作项开会话时记下是哪张单、用了哪个技能。 */
+function companionBinding(input) {
+  const source = input && typeof input === 'object' ? input : {}
+  const issue = source.issue && (source.issue.id || source.issue.num)
+    ? {
+        id: text(source.issue.id, 64),
+        num: text(source.issue.num, 60),
+        summary: text(source.issue.summary, 200),
+      }
+    : null
+  const skill = source.skill && (source.skill.code || source.skill.name)
+    ? { code: text(source.skill.code, 120), name: text(source.skill.name, 120) }
+    : null
+  return { issue, skill }
+}
+
+function companionIndexEntry(session, count, updatedAt) {
+  return {
+    id: session.id,
+    title: session.title,
+    createdAt: Number(session.createdAt) || updatedAt,
+    updatedAt,
+    count,
+    ...(session.issue?.num ? { issueNum: session.issue.num } : {}),
+    ...(session.skill?.name ? { skillName: session.skill.name } : {}),
+  }
+}
+
+ChoerodonPlugin.prototype.listCompanionSessions = async function listCompanionSessions() {
+  const sessions = await this.readCompanionIndex()
+  return [...sessions]
+    .sort((left, right) => (Number(right.updatedAt) || 0) - (Number(left.updatedAt) || 0))
+    .map((row) => ({ ...row, running: this.isCompanionRunning(row.id) }))
+}
+
+ChoerodonPlugin.prototype.readCompanionSession = async function readCompanionSession(rawId) {
+  const id = companionSessionId(rawId)
+  if (!id) throw new Error('会话 id 不合法')
+  let parsed
+  try {
+    parsed = JSON.parse(await readFile(this.companionSessionPath(id), 'utf8'))
+  } catch (error) {
+    if (error.code === 'ENOENT') throw new Error('会话不存在或已删除')
+    throw error
+  }
+  const binding = companionBinding(parsed)
+  return {
+    id,
+    title: companionTitle(parsed?.title),
+    createdAt: Number(parsed?.createdAt) || 0,
+    updatedAt: Number(parsed?.updatedAt) || 0,
+    running: this.isCompanionRunning(id),
+    issue: binding.issue,
+    skill: binding.skill,
+    messages: (Array.isArray(parsed?.messages) ? parsed.messages : [])
+      .filter((row) => row && (row.role === 'user' || row.role === 'assistant'))
+      .map((row) => (row.role === 'user'
+        ? { role: 'user', text: String(row.text ?? ''), at: Number(row.at) || 0 }
+        : {
+            role: 'assistant',
+            text: String(row.text ?? ''),
+            at: Number(row.at) || 0,
+            skillName: text(row.skillName, 120),
+            tools: (Array.isArray(row.tools) ? row.tools : []).slice(0, 40).map((tool) => ({
+              label: text(tool?.label, 200),
+              summary: text(tool?.summary, 400),
+              ok: tool?.ok === true,
+              ...(tool?.image?.attachmentId ? { image: tool.image } : {}),
+              ...(tool?.file?.name ? { file: { name: text(tool.file.name, 200), label: text(tool.file.label, 200), rows: Number(tool.file.rows) || 0 } } : {}),
+            })),
+            // 还在生成中的草稿：界面据此显示「正在生成」并允许停止。
+            ...(row.draft === true ? { draft: true } : {}),
+          })),
+  }
+}
+
+ChoerodonPlugin.prototype.createCompanionSession = async function createCompanionSession({ title, issue, skill } = {}) {
+  const now = Date.now()
+  const binding = companionBinding({ issue, skill })
+  const session = {
+    id: randomUUID(),
+    title: companionTitle(title),
+    createdAt: now,
+    updatedAt: now,
+    messages: [],
+    issue: binding.issue,
+    skill: binding.skill,
+  }
+  await this.writeCompanionJson(this.companionSessionPath(session.id), {
+    version: COMPANION_SESSION_VERSION,
+    ...session,
+  })
+  const sessions = (await this.readCompanionIndex()).filter((row) => row.id !== session.id)
+  sessions.unshift(companionIndexEntry(session, 0, now))
+  await this.writeCompanionIndex(sessions)
+  return session
+}
+
+ChoerodonPlugin.prototype.saveCompanionSession = async function saveCompanionSession(session) {
+  // 会话已经被人删掉了就不要再写回来：正在跑的那一轮收尾时会走到这里，
+  // 不挡住的话「删除会话」会被一次迟到的保存悄悄复活。
+  if (this.deletedCompanionIds?.has(session.id)) return session
+  const messages = (Array.isArray(session.messages) ? session.messages : []).slice(-COMPANION_SESSION_LIMIT)
+  const updatedAt = Date.now()
+  const binding = companionBinding(session)
+  const record = {
+    version: COMPANION_SESSION_VERSION,
+    id: session.id,
+    title: companionTitle(session.title),
+    createdAt: Number(session.createdAt) || updatedAt,
+    updatedAt,
+    messages,
+    issue: binding.issue,
+    skill: binding.skill,
+  }
+  await this.writeCompanionJson(this.companionSessionPath(session.id), record)
+  const sessions = (await this.readCompanionIndex()).filter((row) => row.id !== session.id)
+  sessions.unshift(companionIndexEntry(record, messages.length, updatedAt))
+  await this.writeCompanionIndex(sessions)
+  return { ...session, title: record.title, updatedAt, messages, issue: binding.issue, skill: binding.skill }
+}
+
+ChoerodonPlugin.prototype.renameCompanionSession = async function renameCompanionSession(rawId, title) {
+  const session = await this.readCompanionSession(rawId)
+  session.title = companionTitle(title)
+  await this.saveCompanionSession(session)
+  return { id: session.id, title: session.title }
+}
+
+ChoerodonPlugin.prototype.clearCompanionSession = async function clearCompanionSession(rawId) {
+  const session = await this.readCompanionSession(rawId)
+  session.messages = []
+  await this.saveCompanionSession(session)
+  return { id: session.id, title: session.title, messages: [] }
+}
+
+/** 删除是真删：文件没了、索引里也没了，不给“撤销”；正在跑的那一轮先停掉。 */
+ChoerodonPlugin.prototype.deleteCompanionSession = async function deleteCompanionSession(rawId) {
+  const id = companionSessionId(rawId)
+  if (!id) throw new Error('会话 id 不合法')
+  this.abortCompanionRun(id)
+  this.deletedCompanionIds ??= new Set()
+  this.deletedCompanionIds.add(id)
+  if (this.deletedCompanionIds.size > 200) {
+    const oldest = this.deletedCompanionIds.values().next().value
+    this.deletedCompanionIds.delete(oldest)
+  }
+  await rm(this.companionSessionPath(id), { force: true })
+  const sessions = (await this.readCompanionIndex()).filter((row) => row.id !== id)
+  await this.writeCompanionIndex(sessions)
+  return { ok: true, id }
+}
+
+/* ---------------- 正在跑的 AI 伙伴轮次 ---------------- *
+ * 一轮回答挂在 HTTP 连接上是错的：切页签、切会话、刷新页面都会让连接断掉，
+ * 于是「用户离开」被误判成「用户取消」。这里按会话登记 AbortController，
+ * 只有显式 /companion/sessions/stop 或删会话才中止。
+ * ------------------------------------------------------ */
+
+ChoerodonPlugin.prototype.trackCompanionRun = function trackCompanionRun(rawId, controller) {
+  const id = companionSessionId(rawId)
+  if (!id) return
+  this.companionRuns ??= new Map()
+  this.companionRuns.set(id, { controller, startedAt: Date.now() })
+}
+
+ChoerodonPlugin.prototype.untrackCompanionRun = function untrackCompanionRun(rawId) {
+  const id = companionSessionId(rawId)
+  if (id) this.companionRuns?.delete(id)
+}
+
+ChoerodonPlugin.prototype.isCompanionRunning = function isCompanionRunning(rawId) {
+  const id = companionSessionId(rawId)
+  return Boolean(id && this.companionRuns?.has(id))
+}
+
+/** 显式停止：返回这一轮是否真的在跑。 */
+ChoerodonPlugin.prototype.abortCompanionRun = function abortCompanionRun(rawId) {
+  const id = companionSessionId(rawId)
+  const entry = id ? this.companionRuns?.get(id) : null
+  if (!entry) return false
+  try { entry.controller.abort() } catch {}
+  this.companionRuns.delete(id)
+  return true
+}
+
+/** 工具返回的块直接进 tool 消息：截图这类内容不能塞进 JSON 文本。 */
+function companionBlocksMessage(callId, content) {
+  return { id: randomUUID(), role: 'tool', source: { kind: 'tool', callId }, toolCallId: callId, content }
+}
+
+/**
+ * 看工作项里的图片：不传 index 先列清单，传了就下载那张、存成附件引用、作为图片块返回。
+ * 描述内嵌图走公网桶直链；附件图走平台的签名地址（私有桶直链会 403）。
+ */
+ChoerodonPlugin.prototype.issueImages = async function issueImages({ issue, index } = {}) {
+  const id = await this.resolveIssueId(issue)
+  const detail = await this.issue(id)
+  const sources = []
+  for (const url of detail.detail?.descriptionImages ?? []) {
+    sources.push({ kind: '描述里的截图', url, name: '截图' })
+  }
+  for (const row of detail.attachments ?? []) {
+    const isImage = String(row.fileType ?? '').toLowerCase().startsWith('image/')
+      || /\.(png|jpe?g|gif|webp|bmp)$/i.test(row.fileName ?? '')
+    if (isImage && row.url) sources.push({ kind: '附件图片', url: row.url, name: row.fileName || '图片附件' })
+  }
+  const num = detail.detail?.num ?? id
+  if (!sources.length) throw new Error(`工作项 ${num} 没有截图或图片附件`)
+  if (index === undefined || index === null || index === '') {
+    return {
+      summary: `共 ${sources.length} 张图；用 index 指定看第几张`,
+      issue: num,
+      images: sources.map((source, position) => ({ index: position + 1, kind: source.kind, name: source.name })),
+    }
+  }
+  const position = Number(index)
+  if (!Number.isInteger(position) || position < 1 || position > sources.length) {
+    throw new Error(`index 要在 1..${sources.length} 之间`)
+  }
+  const source = sources[position - 1]
+  let target = source.url
+  if (source.kind === '附件图片') {
+    target = (await this.attachmentDownloadUrl({ url: source.url })).url
+  }
+  const response = await fetch(target, {
+    headers: { Accept: 'image/*' },
+    redirect: 'follow',
+    signal: AbortSignal.timeout(30_000),
+  })
+  if (!response.ok) throw new Error(`下载图片失败（HTTP ${response.status}）`)
+  const buffer = Buffer.from(await response.arrayBuffer())
+  if (!buffer.length) throw new Error('图片是空的')
+  if (buffer.length > IMAGE_MAX_BYTES) {
+    throw new Error(`图片太大（${Math.round(buffer.length / 1024)}KB，上限 ${Math.round(IMAGE_MAX_BYTES / 1024 / 1024)}MB）`)
+  }
+  const mediaType = sniffImageMediaType(buffer, response.headers.get('content-type'))
+  if (!mediaType) throw new Error('这个文件不是支持的图片格式（png/jpeg/webp/gif）')
+  const attachments = this.ctx.get('attachments')
+  if (!attachments?.saveImage) throw new Error('当前 profile 没有附件服务，图片进不了对话')
+  const ref = await attachments.saveImage({ data: new Uint8Array(buffer), mediaType, name: source.name })
+  return {
+    summary: `已把 ${num} 的第 ${position}/${sources.length} 张图读进对话（${source.kind}，${Math.round(buffer.length / 1024)}KB）`,
+    image: ref,
+    content: [
+      { type: 'text', text: `工作项 ${num} 的${source.kind}（第 ${position}/${sources.length} 张：${source.name}）。请结合图中看到的界面、字段与提示来分析，看不到就说看不到。` },
+      { type: 'image', attachment: ref },
+    ],
+  }
+}
+
+/** 把 CSV 写成真正的 .xlsx，落在 $DSH_HOME/choerodon-harness/exports/。 */
+ChoerodonPlugin.prototype.exportTestCases = async function exportTestCases({ csv, fileName, sheetName } = {}) {
+  const raw = String(csv ?? '').trim()
+  if (!raw) throw new Error('没有要导出的内容：把 CSV 放在 csv 字段里（第一行是表头）')
+  if (raw.length > EXPORT_MAX_CSV) throw new Error(`CSV 太长（${raw.length} 字符，上限 ${EXPORT_MAX_CSV}）`)
+  const rows = parseCsv(raw)
+  if (rows.length < 2) throw new Error('CSV 至少要有一行表头和一行数据')
+  if (rows.length > EXPORT_MAX_ROWS) throw new Error(`行数太多（${rows.length}，上限 ${EXPORT_MAX_ROWS}）`)
+  const base = safeExportName(fileName)
+  const stored = `${Date.now().toString(36)}-${base}`
+  await mkdir(companionExportDir(), { recursive: true })
+  const buffer = buildXlsx(rows, sheetName)
+  await writeFile(join(companionExportDir(), stored), buffer, { mode: 0o600 })
+  return {
+    summary: `已生成 Excel：${base}（${rows.length - 1} 行 × ${rows[0].length} 列，${Math.round(buffer.length / 1024)}KB）`,
+    file: join(companionExportDir(), stored),
+    name: stored,
+    label: base,
+    rows: rows.length - 1,
+    columns: rows[0].length,
+    size: buffer.length,
+  }
+}
+
+/** 会话里记着图片引用；面板要看缩略图时按 attachmentId 找回来。 */
+ChoerodonPlugin.prototype.findCompanionImage = async function findCompanionImage(rawId) {
+  const id = text(rawId, 120)
+  if (!/^[A-Za-z0-9:_-]{8,120}$/.test(id)) return null
+  let names = []
+  try {
+    names = (await readdir(companionRoot())).filter((name) => name.toLowerCase().endsWith('.json') && name !== 'index.json')
+  } catch {
+    return null
+  }
+  for (const name of names) {
+    try {
+      const parsed = JSON.parse(await readFile(join(companionRoot(), name), 'utf8'))
+      for (const message of parsed.messages ?? []) {
+        for (const tool of message.tools ?? []) {
+          if (tool?.image?.attachmentId === id) return tool.image
+        }
+      }
+    } catch {}
+  }
+  return null
+}
+
+/** 同一会话的写操作串起来：流式回答正在落盘时点删除，不会互相踩。 */
+ChoerodonPlugin.prototype.withCompanionLock = function withCompanionLock(key, task) {
+  this.companionLocks ??= new Map()
+  const previous = this.companionLocks.get(key) ?? Promise.resolve()
+  const current = previous.then(task, task)
+  const settled = current.catch(() => {})
+  this.companionLocks.set(key, settled)
+  settled.then(() => {
+    if (this.companionLocks.get(key) === settled) this.companionLocks.delete(key)
+  })
+  return current
+}
+
+/**
+ * 跑一轮 AI 伙伴对话：模型 → 工具 → 模型，最多 {@link COMPANION_MAX_ROUNDS} 轮。
+ * 每段增量立刻写进 SSE，前端不用等到最后才看到字。
+ *
+ * <p>带 sessionId 时历史从会话文件里取、并把这一轮写回文件；不带就退回无状态的一次问答
+ * （老界面/脚本还能用）。</p>
+ * @param {{ sessionId?: string, message?: string, messages?: Array<{ role: string, content: string }>, skill?: string, res: any, signal: AbortSignal }} input
+ */
+ChoerodonPlugin.prototype.companionChat = async function companionChat({ sessionId, message, messages, skill, res, signal }) {
+  const llm = this.ctx.get('llm')
+  if (!llm?.stream) throw new Error('当前 profile 没有模型服务（llm），AI 伙伴需要 DSH 0.2.3 及以上')
+  if (!this.state.token) throw new Error('还没登录猪齿鱼：先在「模型接入」里登录')
+  const selection = this.ctx.get('agentDefaultModel')?.currentSelection?.() ?? {}
+  const provider = text(selection.provider, 64)
+  const model = text(selection.model, 128)
+  if (!provider || !model) throw new Error('没有可用的默认模型：先在会话里选一个模型再来')
+
+  // 技能目录先取一次：既要给「手动选中的技能」拉正文，也要给模型一个「按意图自己挑」的索引。
+  let catalog = []
+  try {
+    catalog = await this.skillCatalog()
+  } catch {}
+
+  const baseTools = this.companionTools ?? []
+  /** 模型可以自己加载技能：下拉没选、但用户意图匹配某个技能时走这条。 */
+  const skillTool = catalog.length
+    ? [{
+        name: 'use_skill',
+        description:
+          '加载猪齿鱼平台上的一个技能（SKILL.md 正文），加载后按它的步骤执行。' +
+          '用户没有明确指定技能、但意图命中下面某个技能的适用场景时，先调用它再动手。',
+        parameters: {
+          type: 'object',
+          properties: {
+            code: { type: 'string', description: '技能编码，必须是技能索引里列出的 code。', enum: catalog.map((row) => row.code) },
+          },
+          required: ['code'],
+          additionalProperties: false,
+        },
+        execute: async (args) => {
+          const picked = catalog.find((row) => row.code === args?.code)
+          if (!picked) throw new Error(`没有这个技能：${args?.code ?? ''}`)
+          const detail = await this.skillDetail(picked.id)
+          return { skill: picked.name, code: picked.code, markdown: String(detail.markdown ?? '').slice(0, SKILL_PROMPT_LIMIT) }
+        },
+      }]
+    : []
+  const toolImpls = [...baseTools, ...skillTool]
+  const tools = toolImpls.map((tool) => ({
+    name: tool.name,
+    description: tool.description,
+    parameters: tool.parameters,
+  }))
+
+  // 有会话就按会话走：历史取自会话文件，这一轮也写回文件；
+  // 没会话（老界面/脚本）退回无状态的一次问答，行为与之前一致。
+  const session = sessionId ? await this.readCompanionSession(sessionId) : null
+  const userText = String(
+    session ? message : (Array.isArray(messages) ? messages.at(-1)?.content : '') ?? '',
+  ).trim()
+  if (!userText) throw new Error('没有要回答的消息')
+  const priorRows = session
+    ? session.messages
+    : (Array.isArray(messages) ? messages.slice(0, -1) : [])
+  const history = []
+  for (const row of priorRows.slice(-COMPANION_HISTORY)) {
+    const value = String(row?.text ?? row?.content ?? '').trim()
+    if (!value) continue
+    history.push(row?.role === 'assistant'
+      ? companionAssistantMessage([{ type: 'text', text: value }], provider, model)
+      : companionUserMessage(value))
+  }
+  history.push(companionUserMessage(userText))
+
+  if (session) {
+    // 先把人的问题落盘：中途崩了/断了，问题还在，不会「问过就没了」。
+    if (!session.messages.length && session.title === COMPANION_DEFAULT_TITLE) {
+      session.title = companionTitle(String(userText).replace(/\s+/g, ' ').slice(0, 24))
+    }
+    session.messages.push({ role: 'user', text: userText, at: Date.now() })
+    await this.saveCompanionSession(session)
+  }
+
+  const info = this.companionInfo()
+  sseWrite(res, { t: 'meta', provider, model, project: info.project, tools: tools.length })
+  let system = this.companionSystemPrompt()
+  /** 这一轮用了哪个技能（手动选或模型自选），要记进会话里。 */
+  let usedSkillName = ''
+  // 技能是可选项：选了就把平台的 SKILL.md 正文注入系统提示，并在流里回一条 skill 事件，
+  // 界面上标出「这轮用的是哪个技能」。取不到技能不挡对话，只报一句 note。
+  // 会话绑定了技能（从工作项抽屉开会话）时，后续轮次没指定就沿用绑定，保证多轮仍是同一个技能在做事。
+  const wanted = text(skill, 120) || text(session?.skill?.code, 120)
+  if (wanted) {
+    try {
+      const picked = catalog.find((row) => row.code === wanted || row.id === wanted)
+      if (picked) {
+        const detail = await this.skillDetail(picked.id)
+        system += `\n\n${this.companionSkillPrompt({ ...picked, ...detail })}`
+        usedSkillName = picked.name
+        sseWrite(res, { t: 'skill', code: picked.code, name: picked.name })
+      } else {
+        sseWrite(res, { t: 'note', text: `没找到技能「${wanted}」，这轮按通用规则回答。` })
+      }
+    } catch (error) {
+      sseWrite(res, { t: 'note', text: `技能没加载成：${error instanceof Error ? error.message : String(error)}` })
+    }
+  } else if (catalog.length) {
+    // 没手动选：给模型一张「什么时候用哪个技能」的索引，让它自己决定要不要 use_skill。
+    system += [
+      '',
+      '## 可用技能（按用户意图自选）',
+      '下面是平台技能目录。用户没有在界面上指定技能，但说的话命中某个技能的适用场景时，',
+      '必须先调用 `use_skill` 加载它，再严格按它的步骤执行；不匹配就不要加载，直接回答。',
+      '',
+      companionSkillIndex(catalog),
+    ].join('\n')
+  }
+
+  // 这一轮要落盘的东西：回答正文、工具调用记录、用了哪个技能。
+  let answerText = ''
+  const toolRecords = []
+  /**
+   * 流式中的草稿：一边生成一边节流落盘，切走再回来看得到「生成到一半」的内容。
+   * 结束时把同一条记录转正（去掉 draft 标记），不会多出一条重复消息。
+   */
+  let draft = null
+  let draftSavedAt = 0
+  const saveDraft = async (force = false) => {
+    if (!session) return
+    if (!answerText && !toolRecords.length) return
+    if (!force && Date.now() - draftSavedAt < 1200) return
+    draftSavedAt = Date.now()
+    if (!draft) {
+      draft = { role: 'assistant', text: '', at: Date.now(), skillName: '', tools: [], draft: true }
+      session.messages.push(draft)
+    }
+    draft.text = answerText
+    draft.skillName = usedSkillName || draft.skillName
+    draft.tools = toolRecords.slice(0, 40).map((tool) => ({ ...tool }))
+    draft.at = Date.now()
+    try {
+      await this.withCompanionLock(session.id, () => this.saveCompanionSession(session))
+    } catch {}
+  }
+  const remember = async () => {
+    if (!session) return
+    // 什么都没产出就别存一条空回复：界面会多出一个空白气泡。
+    if (!answerText && !toolRecords.length) return
+    if (draft) {
+      draft.text = answerText
+      draft.skillName = usedSkillName || draft.skillName
+      draft.tools = toolRecords.slice(0, 40)
+      draft.at = Date.now()
+      delete draft.draft
+    } else {
+      session.messages.push({
+        role: 'assistant',
+        text: answerText,
+        at: Date.now(),
+        skillName: usedSkillName,
+        tools: toolRecords.slice(0, 40),
+      })
+    }
+    try {
+      await this.withCompanionLock(session.id, () => this.saveCompanionSession(session))
+    } catch {}
+  }
+
+  try {
+  let continuation = 0
+  for (let round = 0; round < COMPANION_MAX_ROUNDS; round += 1) {
+    const calls = []
+    let answer = ''
+    let failure = ''
+    let finishKind = ''
+    const stream = llm.stream({
+      provider,
+      model,
+      messages: history,
+      system,
+      tools,
+      signal,
+    })
+    for await (const chunk of stream) {
+      if (chunk.type === 'text-delta') {
+        answer += chunk.text
+        answerText += chunk.text
+        sseWrite(res, { t: 'delta', text: chunk.text })
+        // 节流草稿落盘：切换/刷新后能看到生成到一半的内容。
+        void saveDraft()
+      } else if (chunk.type === 'block-end' && chunk.block?.type === 'tool-call') {
+        calls.push(chunk.block)
+      } else if (chunk.type === 'finish') {
+        finishKind = chunk.reason.kind
+        if (chunk.reason.kind === 'error') failure = chunk.reason.failure?.message || '模型调用失败'
+        if (chunk.reason.kind === 'aborted') throw new Error('已取消')
+      }
+    }
+    if (failure) throw new Error(failure)
+
+    const content = []
+    if (answer.trim()) content.push({ type: 'text', text: answer })
+    for (const call of calls) content.push(call)
+    if (content.length) history.push(companionAssistantMessage(content, provider, model))
+
+    if (!calls.length) {
+      const truncated = finishKind === 'max-tokens'
+      if (truncated && continuation < COMPANION_CONTINUATIONS) {
+        // 到输出上限：把已写出来的部分接进历史，让模型接着说，而不是把半截答案当成品。
+        continuation += 1
+        history.push(companionUserMessage('继续。从刚才中断的地方往下写，不要重复已经输出的内容，也不要重新解释。'))
+        sseWrite(res, { t: 'note', text: '回答到长度上限，正在接着往下写…' })
+        continue
+      }
+      if (truncated) {
+        answerText += `${answerText ? '\n\n' : ''}（回答到模型输出上限被截断，说「继续」可以接着往下写。）`
+        sseWrite(res, { t: 'note', text: '回答到长度上限被截断，说「继续」可以接着往下写。' })
+      }
+      await remember()
+      sseWrite(res, { t: 'done' })
+      return
+    }
+
+    for (const call of calls) {
+      const input = parseToolArguments(call.arguments)
+      const label = companionToolLabel(call.name, input)
+      sseWrite(res, { t: 'tool', id: call.id, name: call.name, label, input })
+      const tool = toolImpls.find((row) => row.name === call.name)
+      if (!tool) {
+        const summary = `没有 ${call.name} 这个工具`
+        sseWrite(res, { t: 'tool-result', id: call.id, ok: false, summary })
+        toolRecords.push({ label, summary, ok: false })
+        history.push(companionToolMessage(call.id, `工具不存在：${call.name}`, true))
+        continue
+      }
+      try {
+        await this.ready
+        const value = await tool.execute(input)
+        const blocks = Array.isArray(value?.content) && value.content.length ? value.content : null
+        const summary = text(value?.summary, 300) || companionToolSummary(call.name, value)
+        const image = value?.image?.attachmentId ? value.image : null
+        const file = value?.file && value?.name
+          ? { name: text(value.name, 200), label: text(value.label, 200) || text(value.name, 200), rows: Number(value.rows) || 0, columns: Number(value.columns) || 0 }
+          : null
+        if (image) sseWrite(res, { t: 'image', id: call.id, attachmentId: image.attachmentId, mediaType: image.mediaType })
+        if (file) sseWrite(res, { t: 'file', id: call.id, name: file.name, label: file.label, rows: file.rows, columns: file.columns })
+        sseWrite(res, { t: 'tool-result', id: call.id, ok: true, summary })
+        toolRecords.push({ label, summary, ok: true, ...(image ? { image } : {}), ...(file ? { file } : {}) })
+        // 工具结果是阶段性的里程碑，立刻落一次草稿，切走再回来能看到已经跑了哪些。
+        void saveDraft(true)
+        if (call.name === 'use_skill' && value?.skill) usedSkillName = text(value.skill, 120)
+        if (blocks) history.push(companionBlocksMessage(call.id, blocks))
+        else history.push(companionToolMessage(call.id, JSON.stringify(value ?? null), false))
+      } catch (error) {
+        const failureMessage = error instanceof Error ? error.message : String(error)
+        sseWrite(res, { t: 'tool-result', id: call.id, ok: false, summary: failureMessage })
+        toolRecords.push({ label, summary: failureMessage, ok: false })
+        history.push(companionToolMessage(call.id, `工具执行失败：${failureMessage}`, true))
+      }
+    }
+  }
+  await remember()
+  sseWrite(res, { t: 'note', text: `这轮工具调用到上限（${COMPANION_MAX_ROUNDS} 次）了，先把已经查到的结果给你；需要继续就再问一句。` })
+  sseWrite(res, { t: 'done' })
+  } catch (error) {
+    // 失败也把已经生成的那部分存下来：下次打开还能看到 AI 说到哪一步断的。
+    if (session && answerText) await remember()
+    throw error
+  }
+}
+
 export const inject = ['webServer']
 
 export function apply(ctx, config) {
@@ -5239,7 +6673,13 @@ export function apply(ctx, config) {
   const tools = ctx.get('tools')
   if (tools) {
     const textOutput = (value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }]
+    /**
+     * 工具表同时喂两处：宿主的 ctx.tools（会话里的模型）和面板里的 AI 伙伴。
+     * 两边共用 definition，就不会出现「会话能改、伙伴改不了」这种两套行为。
+     */
+    const companionTools = []
     const register = (definition) => {
+      if (!COMPANION_EXCLUDED.has(definition.name)) companionTools.push(definition)
       ctx.effect(() => tools.register(definition))
     }
     register({
@@ -5254,7 +6694,7 @@ export function apply(ctx, config) {
           mine: { type: 'boolean', description: 'true 只看自己经办的（默认），false 看全部（含别人的）。' },
           epic: { type: 'string', description: '按史诗名筛选：史诗名包含任一子串即命中，逗号分隔可多个，如 瑞安 或 海亮,明康汇。' },
           epicIds: { type: 'array', items: { type: 'string' }, description: '按史诗 id 精确筛选，优先于 epic。' },
-          assignee: { type: 'string', description: '按经办人筛选：姓名或工号包含任一子串即命中，逗号分隔可多个，如 叶红柳 或 21582,47307。' },
+          assignee: { type: 'string', description: '按经办人筛选：姓名或工号包含任一子串即命中，逗号分隔可多个，如 张三 或 10001,10002。' },
           assigneeIds: { type: 'array', items: { type: 'string' }, description: '按经办人 id 精确筛选，优先于 assignee。' },
         },
         additionalProperties: false,
@@ -5285,6 +6725,8 @@ export function apply(ctx, config) {
               sprint: item.sprintName,
               assignee: item.assigneeName,
               type: item.typeName,
+              // 看板卡片按类型着色：sub_task 下面还分前端/后端/测试，要同时带上编码与名字。
+              typeCode: item.typeCode,
               priority: item.priority,
               estimateTime: item.estimateTime,
               id: item.id,
@@ -5745,6 +7187,54 @@ export function apply(ctx, config) {
         return result
       },
     })
+    register({
+      name: 'choerodon_issue_image',
+      description:
+        '看猪齿鱼工作项里的截图：不传 index 先列出有哪些图（描述内嵌图 + 图片附件）；传 index（从 1 开始）会把那张图读进对话，' +
+        '你就能真的看到截图里的界面、字段与报错。' +
+        'used for 按截图里的界面/字段设计用例、核对报错信息、确认需求细节。',
+      parameters: {
+        type: 'object',
+        properties: {
+          issue: { type: 'string', description: '工作项 id 或编号，如 jzjf-124785' },
+          index: { type: 'number', description: '第几张图（从 1 开始）；不传只列清单' },
+        },
+        required: ['issue'],
+        additionalProperties: false,
+      },
+      output: {
+        schema: { type: 'object' },
+        // 图片块要原样回给模型，不能折成 JSON 文本。
+        render: (_args, value) => (Array.isArray(value?.content) && value.content.length ? value.content : textOutput(value)),
+      },
+      async execute(args) {
+        await plugin.ready
+        return plugin.issueImages({ issue: args?.issue, index: args?.index })
+      },
+    })
+    register({
+      name: 'choerodon_export_excel',
+      description:
+        '把测试用例写成真正的 .xlsx 文件：csv 字段放 CSV 文本（第一行是表头，支持引号、逗号、字段内换行），' +
+        '返回本机路径和下载链接，面板里能直接下载。' +
+        'used for 生成 Excel 版测试用例、把清单导出成可交付文件。',
+      parameters: {
+        type: 'object',
+        properties: {
+          csv: { type: 'string', description: 'CSV 文本，第一行是表头。' },
+          fileName: { type: 'string', description: '文件名（不带 .xlsx 也行），例如 HFINS_M09-预提反冲_测试用例。' },
+          sheetName: { type: 'string', description: '工作表名，默认「测试用例」。' },
+        },
+        required: ['csv'],
+        additionalProperties: false,
+      },
+      output: { schema: { type: 'object' }, render: (_args, value) => textOutput(value) },
+      async execute(args) {
+        await plugin.ready
+        return plugin.exportTestCases({ csv: args?.csv, fileName: args?.fileName, sheetName: args?.sheetName })
+      },
+    })
+    plugin.companionTools = companionTools
   }
 
   plugin.ready.then(() => plugin.autoWire()).catch(() => {})
@@ -5765,5 +7255,12 @@ ChoerodonPlugin.prototype.resolveIssueId = async function resolveIssueId(rawValu
     if (byId?.issueId) return String(byId.issueId)
     if (rows.length < 100) break
   }
+  // 最近 500 条里没有，再按内容索引搜一次：编号会被 content 条件命中，
+  // 但必须编号完全一致才算它，避免把「概要里提到这个编号」的单误认成它本身。
+  try {
+    const found = await this.searchIssues({ keyword: value, size: 30 })
+    const hit = (found?.items ?? []).find((row) => String(row?.num ?? '').toLowerCase() === value.toLowerCase())
+    if (hit?.id) return String(hit.id)
+  } catch {}
   throw new Error(`没有找到工作项：${value}`)
 }

@@ -134,10 +134,30 @@ window.__ModuleLoader__.load({
       }
       .c7n-btn--ghost { background: transparent; border-color: transparent; }
       .c7n-btn--ghost:hover:not(:disabled) { background: var(--c7n-hover); border-color: transparent; }
-      .c7n-btn--danger { color: var(--c7n-danger); }
+      .c7n-btn--danger {
+        color: var(--c7n-danger);
+        border-color: color-mix(in srgb, var(--c7n-danger) 35%, var(--c7n-line));
+      }
       .c7n-btn--danger:hover:not(:disabled) {
         background: color-mix(in srgb, var(--c7n-danger) 10%, transparent);
         border-color: color-mix(in srgb, var(--c7n-danger) 40%, transparent);
+      }
+      .c7n-btn--accent {
+        color: var(--c7n-accent);
+        border-color: color-mix(in srgb, var(--c7n-accent) 35%, var(--c7n-line));
+      }
+      .c7n-btn--accent:hover:not(:disabled) {
+        background: color-mix(in srgb, var(--c7n-accent) 10%, transparent);
+        border-color: color-mix(in srgb, var(--c7n-accent) 45%, transparent);
+      }
+      /* 黄色动作：文字往主题前景混一点，浅色主题下也够对比（纯 #d97917 在白底偏浅）。 */
+      .c7n-btn--warn {
+        color: color-mix(in srgb, var(--c7n-warn) 78%, var(--c7n-text));
+        border-color: color-mix(in srgb, var(--c7n-warn) 42%, var(--c7n-line));
+      }
+      .c7n-btn--warn:hover:not(:disabled) {
+        background: color-mix(in srgb, var(--c7n-warn) 14%, transparent);
+        border-color: color-mix(in srgb, var(--c7n-warn) 55%, transparent);
       }
       .c7n-btn--icon { width: 30px; padding: 0; }
 
@@ -540,6 +560,393 @@ window.__ModuleLoader__.load({
         padding-bottom: 12px; margin-bottom: 12px;
         border-bottom: 1px solid var(--c7n-line);
       }
+      /* ---------- AI 伙伴 ---------- */
+      .c7n-cshell { display: flex; gap: 12px; height: 100%; min-height: 0; }
+      .c7n-csessions {
+        width: 190px; flex: 0 0 190px; display: flex; flex-direction: column; gap: 8px;
+        border-right: 1px solid var(--c7n-line); padding-right: 10px; min-height: 0;
+      }
+      .c7n-cshead { display: flex; align-items: center; justify-content: space-between; gap: 6px; color: var(--c7n-muted); font-size: 12px; }
+      .c7n-cslist { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+      .c7n-csrow {
+        display: flex; align-items: center; gap: 2px; border-radius: 8px; padding: 1px 2px 1px 6px;
+        border: 1px solid var(--c7n-line); background: var(--c7n-surface);
+        transition: border-color 120ms ease, background 120ms ease;
+      }
+      .c7n-csrow:hover { background: var(--c7n-surface-2); border-color: var(--c7n-line-strong); }
+      .c7n-csrow:focus-within { border-color: var(--c7n-accent); }
+      .c7n-csrow--on {
+        background: color-mix(in srgb, var(--c7n-accent) 10%, var(--c7n-surface));
+        border-color: color-mix(in srgb, var(--c7n-accent) 55%, transparent);
+      }
+      .c7n-csname {
+        flex: 1; min-width: 0; text-align: left; border: 0; background: transparent;
+        color: var(--c7n-text); font: inherit; font-size: 12.5px; padding: 6px 2px;
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer;
+      }
+      .c7n-csname:focus-visible { outline: none; }
+      .c7n-csrow--on .c7n-csname { font-weight: 600; }
+      .c7n-csissue { display: block; font-size: 10.5px; color: var(--c7n-muted); font-weight: 400; margin-top: 1px; }
+      .c7n-csrun {
+        flex: 0 0 auto; font-size: 10px; color: var(--c7n-accent);
+        border: 1px solid color-mix(in srgb, var(--c7n-accent) 45%, transparent);
+        border-radius: 999px; padding: 1px 6px;
+      }
+      .c7n-crun { font-size: 11px; color: var(--c7n-accent); }
+      .c7n-cgen {
+        margin-top: 6px; font-size: 11px; color: var(--c7n-accent);
+        display: inline-flex; align-items: center; gap: 6px;
+      }
+      .c7n-cgen::before {
+        content: ''; width: 6px; height: 6px; border-radius: 50%;
+        background: currentColor; animation: c7n-pulse 1.2s ease-in-out infinite;
+      }
+      .c7n-cissue {
+        font-size: 11px; color: var(--c7n-accent); max-width: 320px; overflow: hidden;
+        text-overflow: ellipsis; white-space: nowrap;
+        background: color-mix(in srgb, var(--c7n-accent) 10%, transparent);
+        border-radius: 999px; padding: 2px 9px;
+      }
+      .c7n-csdel {
+        border: 1px solid var(--c7n-line); background: var(--c7n-surface); color: var(--c7n-muted);
+        font-size: 13px; line-height: 1; padding: 3px 6px; border-radius: 6px; cursor: pointer;
+      }
+      .c7n-csdel:hover:not(:disabled) { color: var(--c7n-danger); background: color-mix(in srgb, var(--c7n-danger) 12%, transparent); }
+      .c7n-csdel:disabled { opacity: .45; cursor: not-allowed; }
+      .c7n-csempty { color: var(--c7n-muted); font-size: 12px; padding: 8px 4px; }
+      .c7n-companion { display: flex; flex-direction: column; gap: 10px; height: 100%; min-height: 0; flex: 1 1 auto; min-width: 0; }
+      .c7n-cmeta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; color: var(--c7n-muted); font-size: 12px; }
+      .c7n-cmeta strong { color: var(--c7n-text); font-weight: 600; }
+      .c7n-cscroll { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; padding: 2px 2px 8px; }
+      .c7n-cmsg { display: flex; flex-direction: column; gap: 6px; }
+      .c7n-cmsg--user { align-items: flex-end; }
+      .c7n-cwho { font-size: 11px; color: var(--c7n-muted); letter-spacing: .02em; }
+      .c7n-cbubble {
+        border: 1px solid var(--c7n-line); border-radius: 12px; padding: 5px 11px;
+        background: var(--c7n-surface); font-size: 13px; line-height: 1.65;
+        color: var(--c7n-text); max-width: 100%; overflow-wrap: anywhere;
+      }
+      .c7n-cmsg--user .c7n-cbubble {
+        background: color-mix(in srgb, var(--c7n-accent) 12%, var(--c7n-surface));
+        border-color: color-mix(in srgb, var(--c7n-accent) 34%, transparent);
+        padding: 7px 11px;
+      }
+      .c7n-answer-p { margin: 0 0 6px; }
+      .c7n-answer-p:last-child { margin-bottom: 0; }
+      .c7n-answer-head { font-weight: 650; margin: 4px 0 5px; }
+      .c7n-answer-list { margin: 2px 0 6px; padding-left: 18px; }
+      .c7n-answer-list li { margin: 1px 0; }
+      .c7n-answer-code {
+        margin: 6px 0; padding: 8px 10px; border-radius: 8px;
+        background: var(--c7n-base); font-size: 12px; overflow-x: auto;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+      .c7n-answer-inline {
+        background: var(--c7n-base); border-radius: 4px; padding: 1px 4px; font-size: 12px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+      .c7n-cskill { font-size: 11px; color: var(--c7n-accent); margin-bottom: 5px; letter-spacing: .02em; }
+      .c7n-ctoolwrap { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+      .c7n-cthumb {
+        max-width: 320px; max-height: 220px; border-radius: 8px;
+        border: 1px solid var(--c7n-line); background: var(--c7n-base);
+      }
+      .c7n-cfile {
+        display: inline-flex; align-items: center; gap: 4px; margin-left: 2px;
+        color: var(--c7n-accent); text-decoration: none; font-size: 11.5px;
+        border: 1px solid color-mix(in srgb, var(--c7n-accent) 45%, transparent);
+        background: color-mix(in srgb, var(--c7n-accent) 10%, transparent);
+        border-radius: 999px; padding: 2px 8px;
+        transition: background 120ms ease, border-color 120ms ease;
+      }
+      .c7n-cfile:hover {
+        color: var(--c7n-text);
+        background: color-mix(in srgb, var(--c7n-accent) 20%, transparent);
+        border-color: var(--c7n-accent);
+      }
+      .c7n-ctools { display: flex; flex-direction: column; gap: 4px; margin-bottom: 6px; }
+      .c7n-ctool {
+        display: inline-flex; align-items: center; gap: 6px; align-self: flex-start;
+        font-size: 11.5px; color: var(--c7n-muted);
+        border: 1px dashed var(--c7n-line-strong); border-radius: 8px; padding: 3px 8px;
+        max-width: 100%;
+      }
+      .c7n-ctool b { font-weight: 600; color: var(--c7n-text); }
+      .c7n-ctool--ok { color: var(--c7n-success); border-style: solid; border-color: color-mix(in srgb, var(--c7n-success) 45%, transparent); }
+      .c7n-ctool--ok b { color: var(--c7n-success); }
+      .c7n-ctool--bad { color: var(--c7n-danger); border-style: solid; border-color: color-mix(in srgb, var(--c7n-danger) 45%, transparent); }
+      .c7n-ctool--bad b { color: var(--c7n-danger); }
+      .c7n-ccomposer {
+        border: 1px solid var(--c7n-line); border-radius: 12px; background: var(--c7n-surface);
+        padding: 8px 10px; display: flex; flex-direction: column; gap: 8px;
+        transition: border-color 120ms ease, box-shadow 120ms ease;
+      }
+      .c7n-ccomposer:focus-within {
+        border-color: var(--c7n-accent);
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--c7n-accent) 18%, transparent);
+      }
+      .c7n-ccomposer textarea {
+        border: none; outline: none; resize: none; background: transparent; color: var(--c7n-text);
+        font: inherit; font-size: 13px; line-height: 1.6; min-height: 44px; max-height: 160px;
+      }
+      .c7n-cquick { display: flex; flex-wrap: wrap; gap: 6px; }
+      .c7n-cquick button {
+        font: inherit; font-size: 12px; padding: 5px 10px; border-radius: 999px;
+        border: 1px solid var(--c7n-line); background: var(--c7n-surface); color: var(--c7n-text);
+        cursor: pointer; transition: border-color 120ms ease, color 120ms ease;
+      }
+      .c7n-cquick button:hover { border-color: var(--c7n-accent); color: var(--c7n-accent); }
+      .c7n-cintro {
+        border: 1px solid var(--c7n-line); border-radius: 12px; padding: 13px 15px;
+        background: var(--c7n-surface-2); color: var(--c7n-muted);
+        font-size: 12.5px; line-height: 1.75;
+      }
+      .c7n-cintro strong { color: var(--c7n-text); }
+      .c7n-cintro ul { margin: 6px 0 0; padding-left: 18px; }
+      .c7n-cdots { display: inline-block; animation: c7n-pulse 1.4s ease-in-out infinite; }
+      .c7n-cdots::after { content: '…'; }
+      @keyframes c7n-pulse { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
+
+      /* ---------- AI 伙伴 2.0：与看板同一套卡片语言 ---------- */
+      .c7n-cmp { display: flex; gap: 12px; height: 100%; min-height: 0; }
+      .c7n-cmp-rail {
+        width: 208px; flex: 0 0 208px; display: flex; flex-direction: column; gap: 8px;
+        min-height: 0; padding: 10px; border-radius: var(--c7n-r-lg);
+        border: 1px solid var(--c7n-line);
+        background: color-mix(in srgb, var(--c7n-text) 3.5%, transparent);
+      }
+      .c7n-cmp-railhead {
+        display: flex; align-items: center; justify-content: space-between; gap: 8px;
+        padding: 0 2px 8px; border-bottom: 1px solid var(--c7n-line);
+        font-size: 12px; font-weight: 600; color: var(--c7n-muted); letter-spacing: .02em;
+      }
+      .c7n-cmp-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 5px; padding-right: 2px; }
+      .c7n-cmp-list::-webkit-scrollbar { width: 7px; }
+      .c7n-cmp-list::-webkit-scrollbar-thumb {
+        background: color-mix(in srgb, var(--c7n-text) 16%, transparent); border-radius: 4px;
+      }
+      .c7n-cmp-item {
+        display: flex; align-items: stretch; gap: 2px;
+        border: 1px solid transparent; border-radius: var(--c7n-r-md);
+        background: transparent; transition: background 120ms ease, border-color 120ms ease;
+      }
+      .c7n-cmp-item:hover { background: var(--c7n-surface); border-color: var(--c7n-line); }
+      .c7n-cmp-item--on {
+        background: var(--c7n-surface);
+        border-color: color-mix(in srgb, var(--c7n-accent) 52%, transparent);
+        box-shadow: inset 2px 0 0 var(--c7n-accent);
+      }
+      .c7n-cmp-hit {
+        flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px;
+        padding: 7px 4px 7px 9px; border: 0; background: transparent; color: inherit;
+        font: inherit; text-align: left; cursor: pointer; border-radius: var(--c7n-r-md);
+      }
+      .c7n-cmp-hit:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--c7n-accent) 40%, transparent); }
+      .c7n-cmp-itemt {
+        font-size: 12.5px; line-height: 1.45; overflow: hidden;
+        text-overflow: ellipsis; white-space: nowrap;
+      }
+      .c7n-cmp-item--on .c7n-cmp-itemt { font-weight: 600; }
+      .c7n-cmp-itemmeta {
+        display: flex; align-items: center; gap: 5px; flex-wrap: wrap;
+        color: var(--c7n-muted); font-size: 10.5px; line-height: 1.4;
+      }
+      .c7n-cmp-tag {
+        color: var(--c7n-accent);
+        background: color-mix(in srgb, var(--c7n-accent) 12%, transparent);
+        border-radius: 999px; padding: 0 6px;
+      }
+      .c7n-cmp-live { color: var(--c7n-success); }
+      .c7n-cmp-live::before {
+        content: ''; display: inline-block; width: 5px; height: 5px; margin-right: 3px;
+        border-radius: 50%; background: currentColor; animation: c7n-pulse 1.2s ease-in-out infinite;
+        vertical-align: middle;
+      }
+      .c7n-cmp-del {
+        flex: 0 0 auto; width: 22px; border: 0; border-radius: var(--c7n-r-sm);
+        background: transparent; color: var(--c7n-muted);
+        font-size: 13px; line-height: 1; cursor: pointer;
+        opacity: 0; transition: opacity 120ms ease, color 120ms ease, background 120ms ease;
+      }
+      .c7n-cmp-item:hover .c7n-cmp-del { opacity: 1; }
+      .c7n-cmp-del:hover:not(:disabled) { color: var(--c7n-danger); background: color-mix(in srgb, var(--c7n-danger) 12%, transparent); }
+      .c7n-cmp-del:disabled { cursor: not-allowed; }
+      .c7n-cmp-empty { color: var(--c7n-muted); font-size: 12px; padding: 10px 4px; }
+
+      .c7n-cmp-main {
+        flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 10px;
+      }
+      .c7n-cmp-head {
+        display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap;
+        padding: 10px 12px; border-radius: var(--c7n-r-lg);
+        border: 1px solid var(--c7n-line); background: var(--c7n-surface);
+      }
+      .c7n-cmp-headline { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+      .c7n-cmp-title {
+        font-size: 14px; font-weight: 650; letter-spacing: -.01em;
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      }
+      .c7n-cmp-chips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+      .c7n-cmp-chip {
+        display: inline-flex; align-items: center; gap: 4px;
+        height: 20px; padding: 0 8px; border-radius: 999px;
+        border: 1px solid var(--c7n-line); background: var(--c7n-surface-2);
+        color: var(--c7n-muted); font-size: 11px; line-height: 1;
+        max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      }
+      .c7n-cmp-chip b { color: var(--c7n-text); font-weight: 600; }
+      .c7n-cmp-chip--accent {
+        color: var(--c7n-accent);
+        border-color: color-mix(in srgb, var(--c7n-accent) 38%, transparent);
+        background: color-mix(in srgb, var(--c7n-accent) 9%, transparent);
+      }
+      .c7n-cmp-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+      .c7n-cmp-skill {
+        display: inline-flex; align-items: center; gap: 6px;
+        padding-left: 8px; height: 26px; border-radius: var(--c7n-r-sm);
+        border: 1px solid var(--c7n-line); background: var(--c7n-surface-2);
+        color: var(--c7n-muted); font-size: 11px; white-space: nowrap;
+      }
+      .c7n-cmp-skill .c7n-select-wrap { width: 132px; }
+      .c7n-cmp-skill .c7n-select { height: 24px; border: 0; background: transparent; font-size: 11.5px; padding-left: 0; }
+      .c7n-cmp-skill .c7n-select-wrap::after { right: 7px; }
+
+      .c7n-cmp-scroll {
+        flex: 1; min-height: 0; overflow-y: auto;
+        display: flex; flex-direction: column; gap: 14px; padding: 2px 2px 8px;
+      }
+      .c7n-cmp-scroll::-webkit-scrollbar { width: 8px; }
+      .c7n-cmp-scroll::-webkit-scrollbar-thumb {
+        background: color-mix(in srgb, var(--c7n-text) 16%, transparent); border-radius: 4px;
+      }
+      .c7n-cmp-turn { display: flex; flex-direction: column; gap: 6px; }
+      .c7n-cmp-turn--user { align-items: flex-end; }
+      .c7n-cmp-who { display: flex; align-items: center; gap: 6px; color: var(--c7n-muted); font-size: 11px; }
+      .c7n-cmp-avatar {
+        width: 18px; height: 18px; border-radius: 6px; display: inline-flex;
+        align-items: center; justify-content: center;
+        background: color-mix(in srgb, var(--c7n-accent) 14%, transparent);
+        color: var(--c7n-accent);
+      }
+      .c7n-cmp-bubble {
+        max-width: min(760px, 100%); padding: 9px 12px;
+        border: 1px solid var(--c7n-line); border-radius: 12px;
+        background: var(--c7n-surface); color: var(--c7n-text);
+        font-size: 13px; line-height: 1.7; overflow-wrap: anywhere;
+      }
+      .c7n-cmp-turn--user .c7n-cmp-bubble {
+        background: color-mix(in srgb, var(--c7n-accent) 11%, var(--c7n-surface));
+        border-color: color-mix(in srgb, var(--c7n-accent) 34%, transparent);
+      }
+      .c7n-cmp-skilltag {
+        display: inline-flex; align-items: center; gap: 4px; margin-bottom: 6px;
+        font-size: 11px; color: var(--c7n-accent);
+      }
+      .c7n-cmp-tools { display: flex; flex-direction: column; gap: 5px; margin-bottom: 7px; align-items: flex-start; }
+      .c7n-cmp-tool {
+        display: inline-flex; align-items: center; gap: 7px; max-width: 100%;
+        padding: 4px 9px; border-radius: 999px;
+        border: 1px dashed var(--c7n-line-strong); background: var(--c7n-surface-2);
+        color: var(--c7n-muted); font-size: 11.5px; line-height: 1.5;
+      }
+      .c7n-cmp-tool b { color: var(--c7n-text); font-weight: 600; }
+      .c7n-cmp-tool--ok {
+        color: color-mix(in srgb, var(--c7n-success) 82%, var(--c7n-text));
+        border-style: solid; border-color: color-mix(in srgb, var(--c7n-success) 45%, transparent);
+        background: color-mix(in srgb, var(--c7n-success) 8%, transparent);
+      }
+      .c7n-cmp-tool--ok b { color: var(--c7n-success); }
+      .c7n-cmp-tool--bad {
+        color: var(--c7n-danger);
+        border-style: solid; border-color: color-mix(in srgb, var(--c7n-danger) 45%, transparent);
+        background: color-mix(in srgb, var(--c7n-danger) 8%, transparent);
+      }
+      .c7n-cmp-tool--bad b { color: var(--c7n-danger); }
+
+      .c7n-cmp-hero {
+        border: 1px solid var(--c7n-line); border-radius: var(--c7n-r-lg);
+        background: var(--c7n-surface); padding: 16px 18px;
+      }
+      .c7n-cmp-hero h3 { margin: 0 0 6px; font-size: 15px; font-weight: 650; letter-spacing: -.01em; }
+      .c7n-cmp-hero p { margin: 0; color: var(--c7n-muted); font-size: 12.5px; line-height: 1.75; }
+      .c7n-cmp-grid {
+        display: grid; grid-template-columns: repeat(auto-fit, minmax(196px, 1fr));
+        gap: 8px; margin-top: 12px;
+      }
+      .c7n-cmp-feat {
+        padding: 9px 11px; border-radius: var(--c7n-r-md);
+        border: 1px solid var(--c7n-line); background: var(--c7n-surface-2);
+      }
+      .c7n-cmp-feat strong { display: block; font-size: 12px; margin-bottom: 3px; }
+      .c7n-cmp-feat span { color: var(--c7n-muted); font-size: 11.5px; line-height: 1.6; }
+
+      .c7n-cmp-composer {
+        display: flex; flex-direction: column; gap: 8px; padding: 9px 11px;
+        border: 1px solid var(--c7n-line); border-radius: var(--c7n-r-lg);
+        background: var(--c7n-surface);
+        transition: border-color 120ms ease, box-shadow 120ms ease;
+      }
+      .c7n-cmp-composer:focus-within {
+        border-color: var(--c7n-accent);
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--c7n-accent) 16%, transparent);
+      }
+      .c7n-cmp-composer textarea {
+        border: 0; outline: none; resize: none; background: transparent; color: var(--c7n-text);
+        font: inherit; font-size: 13px; line-height: 1.65; min-height: 52px; max-height: 168px;
+      }
+      .c7n-cmp-composer textarea::placeholder { color: var(--c7n-muted); }
+      .c7n-cmp-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+      .c7n-cmp-suggest { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex: 1; min-width: 0; }
+      .c7n-cmp-suggest button {
+        font: inherit; font-size: 11.5px; padding: 4px 10px; border-radius: 999px;
+        border: 1px solid var(--c7n-line); background: var(--c7n-surface-2);
+        color: var(--c7n-muted); cursor: pointer;
+        transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+      }
+      .c7n-cmp-suggest button:hover:not(:disabled) {
+        border-color: var(--c7n-accent); color: var(--c7n-accent);
+        background: color-mix(in srgb, var(--c7n-accent) 8%, transparent);
+      }
+      .c7n-cmp-suggest button:disabled { opacity: .45; cursor: not-allowed; }
+      @media (prefers-reduced-motion: reduce) {
+        .c7n-cmp-item, .c7n-cmp-composer, .c7n-cmp-suggest button { transition: none; }
+      }
+      /* ---------- 任务看板：按工作项类型着色 ---------- */
+      .c7n-card {
+        border-left-width: 3px;
+        border-left-color: var(--c7n-type-tone, var(--c7n-idle));
+        padding-left: 9px;
+      }
+      .c7n-type {
+        font-size: 10.5px; padding: 1px 6px; border-radius: 999px;
+        color: var(--c7n-type-tone, var(--c7n-muted));
+        background: color-mix(in srgb, var(--c7n-type-tone, var(--c7n-idle)) 14%, transparent);
+        border: 1px solid color-mix(in srgb, var(--c7n-type-tone, var(--c7n-idle)) 32%, transparent);
+      }
+      .c7n-legend {
+        display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+        padding: 0 2px 8px; color: var(--c7n-muted); font-size: 11px;
+      }
+      .c7n-legend-item { display: inline-flex; align-items: center; gap: 5px; }
+      .c7n-legend-item .c7n-dot { background: var(--c7n-type-tone, var(--c7n-idle)); }
+      .c7n-type--story { --c7n-type-tone: #0f8a4a; }
+      .c7n-type--bug { --c7n-type-tone: #d92d20; }
+      .c7n-type--epic { --c7n-type-tone: #7c4dff; }
+      /* 蓝系两支：后端深海军蓝，前端天蓝，色相与明度都拉开。 */
+      .c7n-type--backend { --c7n-type-tone: #1e40af; }
+      .c7n-type--frontend { --c7n-type-tone: #0284c7; }
+      /* 绿系三支：故事翠绿、测试橄榄绿、设计青绿（色相/明度都错开）。 */
+      .c7n-type--test { --c7n-type-tone: #6f8320; }
+      .c7n-type--design { --c7n-type-tone: #0f766e; }
+      .c7n-type--other { --c7n-type-tone: #6b7280; }
+      body[data-ds-dark-theme] .c7n-type--story { --c7n-type-tone: #3ddc97; }
+      body[data-ds-dark-theme] .c7n-type--bug { --c7n-type-tone: #ff6b5e; }
+      body[data-ds-dark-theme] .c7n-type--epic { --c7n-type-tone: #b794ff; }
+      body[data-ds-dark-theme] .c7n-type--backend { --c7n-type-tone: #93b4ff; }
+      body[data-ds-dark-theme] .c7n-type--frontend { --c7n-type-tone: #38bdf8; }
+      body[data-ds-dark-theme] .c7n-type--test { --c7n-type-tone: #d9e77a; }
+      body[data-ds-dark-theme] .c7n-type--design { --c7n-type-tone: #5eead4; }
+      body[data-ds-dark-theme] .c7n-type--other { --c7n-type-tone: #9aa3b2; }
     `
 
     /** 把手写规则塞进 document.head；apply 卸载时一起收回。 */
@@ -555,6 +962,11 @@ window.__ModuleLoader__.load({
 
     // 由 apply(ctx) 注入，用于创建完直接跳到会话。
     let clientCtx = null
+
+    /** AI 伙伴选中的技能记在浏览器里：换页签回来还是同一个。 */
+    const SKILL_STORE = 'choerodon.companion.skill'
+    /** 上次停留在哪个会话：切走再回来接着看那个，而不是被拉到列表第一个。 */
+    const LAST_STORE = 'choerodon.companion.last'
 
     /**
      * 侧栏角标的状态源：轮询在 apply 里起，组件只订阅。
@@ -785,10 +1197,8 @@ window.__ModuleLoader__.load({
      */
     async function api(path, init) {
       const url = new URL(`choerodon${path}`, document.baseURI).href
-      // 默认按有无 body 定 GET/POST；删测试环境要 DELETE，显式传 method。
-      const method = init?.method ?? (init?.body ? 'POST' : 'GET')
       const response = await fetch(url, {
-        method,
+        method: init?.body ? 'POST' : 'GET',
         headers: init?.body ? { 'Content-Type': 'application/json' } : undefined,
         body: init?.body ? JSON.stringify(init.body) : undefined,
         credentials: 'same-origin',
@@ -832,13 +1242,15 @@ window.__ModuleLoader__.load({
     const BACKDROP = 'color-mix(in srgb, #0b1220 46%, transparent)'
 
 
-    function Button({ children, onClick, disabled, primary, small, ghost, danger, icon, title, type = 'button' }) {
+    function Button({ children, onClick, disabled, primary, small, ghost, danger, accent, warn, icon, title, type = 'button' }) {
       const className = [
         'c7n-btn',
         small ? 'c7n-btn--sm' : '',
         primary ? 'c7n-btn--primary' : '',
         ghost ? 'c7n-btn--ghost' : '',
         danger ? 'c7n-btn--danger' : '',
+        accent ? 'c7n-btn--accent' : '',
+        warn ? 'c7n-btn--warn' : '',
         icon ? 'c7n-btn--icon' : '',
       ]
         .filter(Boolean)
@@ -1076,34 +1488,52 @@ window.__ModuleLoader__.load({
       return `color-mix(in srgb, ${color} ${percent}%, ${base})`
     }
 
+    /**
+     * 工作项类型 → 着色分组。
+     *
+     * <p>平台把「后端/前端/测试/设计」都放在 sub_task 下，只看 typeCode 分不出来，
+     * 所以编码先判大类，再按类型名里的关键字细分；顺序有讲究：史诗名里也有「故事」二字。</p>
+     */
+    const ISSUE_TYPE_LEGEND = [
+      ['story', '故事'],
+      ['bug', '缺陷'],
+      ['epic', '史诗'],
+      ['backend', '后端任务'],
+      ['frontend', '前端任务'],
+      ['test', '测试任务'],
+      ['design', '设计任务'],
+      ['other', '其他'],
+    ]
+
+    function issueTypeKey(item) {
+      const code = String(item?.typeCode ?? '').toLowerCase()
+      const name = String(item?.type ?? item?.typeName ?? '')
+      if (code === 'issue_epic' || code === 'epic' || name.includes('史诗')) return 'epic'
+      if (code === 'story' || name.includes('故事') || name.includes('需求')) return 'story'
+      if (code === 'bug' || name.includes('缺陷')) return 'bug'
+      if (name.includes('后端')) return 'backend'
+      if (name.includes('前端')) return 'frontend'
+      if (name.includes('测试')) return 'test'
+      if (name.includes('设计')) return 'design'
+      return 'other'
+    }
+
     function BoardCard({ item, onOpen }) {
+      const typeKey = issueTypeKey(item)
+      const typeLabel = item.type || item.typeName || ''
       return h(
         'button',
         {
           type: 'button',
-          className: 'c7n-card',
+          className: `c7n-card c7n-type--${typeKey}`,
           onClick: () => onOpen(item),
-          title: item.summary,
+          title: typeLabel ? `${typeLabel} · ${item.summary}` : item.summary,
         },
         h(
           'div',
           { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginBottom: 5 } },
           h('span', { style: { fontSize: 11, fontWeight: 600, color: TOKEN.muted, letterSpacing: '.01em' } }, item.num),
-          item.typeName
-            ? h(
-                'span',
-                {
-                  style: {
-                    fontSize: 10.5,
-                    padding: '1px 6px',
-                    borderRadius: 999,
-                    background: colorMix(TOKEN.muted, 10),
-                    color: TOKEN.muted,
-                  },
-                },
-                item.typeName,
-              )
-            : null,
+          typeLabel ? h('span', { className: 'c7n-type' }, typeLabel) : null,
         ),
         h(
           'div',
@@ -1653,33 +2083,6 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { style: { marginBottom: 12 } },
-            h('div', { style: { color: TOKEN.muted, fontSize: 12, marginBottom: 6 } }, '会话选项'),
-            h(
-              'div',
-              { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8, flexWrap: 'wrap' } },
-              h('span', { style: { color: TOKEN.muted, fontSize: 12, flex: '0 0 72px' } }, '测试环境'),
-              h(Select, {
-                value: testEnvId,
-                options: testEnvs.map((env) => ({ id: env.id, name: env.name })),
-                placeholder: testEnvs.length ? '不选择（不做真实环境测试）' : '暂无环境，去「测试环境」tab 添加',
-                onChange: setTestEnvId,
-              }),
-            ),
-            h(
-              'div',
-              { style: { display: 'flex', alignItems: 'center', gap: 8 } },
-              h('input', {
-                type: 'checkbox',
-                checked: modifyFrontend,
-                onChange: (event) => setModifyFrontend(event.target.checked),
-                style: { width: 15, height: 15, accentColor: TOKEN.accent, cursor: 'pointer' },
-              }),
-              h('span', { style: { color: TOKEN.muted, fontSize: 12 } }, '允许修改前端代码（不选则只输出接口修改文档）'),
-            ),
-          ),
-          h(
-            'div',
-            { style: { marginBottom: 12 } },
             h('div', { style: { color: TOKEN.muted, fontSize: 12, marginBottom: 6 } }, '开发方式'),
             h(
               'div',
@@ -1844,6 +2247,33 @@ window.__ModuleLoader__.load({
             : null,
           h(
             'div',
+            { style: { marginBottom: 12 } },
+            h('div', { style: { color: TOKEN.muted, fontSize: 12, marginBottom: 6 } }, '会话选项'),
+            h(
+              'div',
+              { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8, flexWrap: 'wrap' } },
+              h('span', { style: { color: TOKEN.muted, fontSize: 12, flex: '0 0 72px' } }, '测试环境'),
+              h(Select, {
+                value: testEnvId,
+                options: testEnvs.map((env) => ({ id: env.id, name: env.name })),
+                placeholder: testEnvs.length ? '不选择（不做真实环境测试）' : '暂无环境，去「测试环境」tab 添加',
+                onChange: setTestEnvId,
+              }),
+            ),
+            h(
+              'div',
+              { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+              h('input', {
+                type: 'checkbox',
+                checked: modifyFrontend,
+                onChange: (event) => setModifyFrontend(event.target.checked),
+                style: { width: 15, height: 15, accentColor: TOKEN.accent, cursor: 'pointer' },
+              }),
+              h('span', { style: { color: TOKEN.muted, fontSize: 12 } }, '允许修改前端代码（不选则只输出接口修改文档）'),
+            ),
+          ),
+          h(
+            'div',
             { className: 'c7n-row', style: { marginTop: 10 } },
             h(
               Button,
@@ -1963,8 +2393,10 @@ window.__ModuleLoader__.load({
       return String(value).slice(0, 10)
     }
     /**
-     * 描述图片的整屏预览：缩放、拖拽平移、多图切换。
-     * 原先缩略图只有 zoom-in 光标却没有点击处理，用户得把图下载到本地才能看细节。
+     * 描述图片的全屏查看：滚轮缩放、放大后拖拽、Esc 关闭、左右切图、0 复位。
+     *
+     * <p>0.16.5 的打包版只保留了「新标签打开」，工作项截图往往是一整屏的表格，
+     * 缩小看不到字、放大又没法复位，只能来回切标签页。这里按 0.10.0 的交互补回来。</p>
      */
     function ImageLightbox({ images, index, onIndex, onClose }) {
       const [zoom, setZoom] = useState(1)
@@ -2029,9 +2461,7 @@ window.__ModuleLoader__.load({
 
       return h(
         'div',
-        {
-          style: { position: 'fixed', inset: 0, zIndex: 1200, background: 'rgba(0,0,0,.92)', display: 'flex', flexDirection: 'column' },
-        },
+        { style: { position: 'fixed', inset: 0, zIndex: 1200, background: 'rgba(0,0,0,.92)', display: 'flex', flexDirection: 'column' } },
         h(
           'div',
           { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '10px 16px', color: '#fff', flexWrap: 'wrap' } },
@@ -2189,11 +2619,11 @@ window.__ModuleLoader__.load({
       onEstimate,
       onLogged,
       onOpenIssue,
+      onStartCompanion,
       me,
     }) {
-      /** 描述图片预览的当前下标；null 表示未打开。 */
-      const [lightbox, setLightbox] = useState(null)
       const [formOpen, setFormOpen] = useState(false)
+      const [lightbox, setLightbox] = useState(null)
       const [repos, setRepos] = useState([])
       const [people, setPeople] = useState([])
       const [assigneeOpen, setAssigneeOpen] = useState(false)
@@ -2233,6 +2663,9 @@ window.__ModuleLoader__.load({
       const [attachError, setAttachError] = useState('')
       /** 详情数据本地覆盖：建完子任务/传完附件就地刷新，不必整页重载。 */
       const [extra, setExtra] = useState(null)
+      /** AI 伙伴：技能目录与当前选中的技能。 */
+      const [aiSkills, setAiSkills] = useState([])
+      const [aiSkill, setAiSkill] = useState('')
 
       const detail = extra ?? issue
       const attachments = detail?.attachments ?? []
@@ -2482,6 +2915,17 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         if (issueId && issue) loadLogs()
       }, [issueId, Boolean(issue), loadLogs])
+
+      // 技能目录给抽屉里的「AI 伙伴」用；取不到就只显示一句说明，不挡其它东西。
+      useEffect(() => {
+        let cancelled = false
+        api('/skills')
+          .then((value) => {
+            if (!cancelled) setAiSkills(Array.isArray(value?.skills) ? value.skills : [])
+          })
+          .catch(() => {})
+        return () => { cancelled = true }
+      }, [])
 
       /** 工时表单的展开/收起；展开时顺带刷新一次，免得看到过期合计。 */
       const toggleLogForm = useCallback(() => {
@@ -3102,6 +3546,41 @@ window.__ModuleLoader__.load({
                   )
                 : null,
 
+              // ---------- AI 伙伴：按技能一键开会话 ----------
+              // 只有技能目录拿到了才显示这一块；没有目录时整块不出现，不留空白说明。
+              aiSkills.length
+                ? h(
+                    'div',
+                    { className: 'c7n-section' },
+                    h('div', { className: 'c7n-section-title' }, 'AI 伙伴'),
+                    h(
+                      'div',
+                      { className: 'c7n-row', style: { flexWrap: 'nowrap', gap: 8 } },
+                      h(Select, {
+                        value: aiSkill,
+                        // 选中即开始：不再要求再点一次按钮，也不用自己写提示词。
+                        // 没选技能时这个下拉只是空值，不会触发。
+                        onChange: (value) => {
+                          setAiSkill(value)
+                          const picked = aiSkills.find((row) => row.code === value) ?? null
+                          if (!picked) return
+                          const target = detail?.detail
+                          onStartCompanion?.({
+                            issue: {
+                              id: String(target?.id ?? ''),
+                              num: String(target?.num ?? ''),
+                              summary: String(target?.summary ?? ''),
+                            },
+                            skill: { code: picked.code, name: picked.name },
+                          })
+                        },
+                        placeholder: '选一个技能，选完立刻开始',
+                        options: aiSkills.map((row) => ({ id: row.code, name: row.name })),
+                      }),
+                    ),
+                  )
+                : null,
+
               // ---------- 可流转状态 ----------
               issue.transitions.length
                 ? h(
@@ -3537,7 +4016,7 @@ window.__ModuleLoader__.load({
       window.open?.(`${origin}/#/agile/work-list/issue?issueNum=${encodeURIComponent(value)}`, '_blank', 'noopener')
     }
 
-    function BoardTab({ state, setError, setNotice, pendingIssue, onPendingHandled }) {
+    function BoardTab({ state, setError, setNotice, pendingIssue, onPendingHandled, onStartCompanion }) {
       const [mine, setMine] = useState(true)
       const [board, setBoard] = useState(null)
       const [loading, setLoading] = useState(false)
@@ -4085,6 +4564,19 @@ window.__ModuleLoader__.load({
           h(Button, { onClick: () => load(mine, epicSel, userSel), disabled: loading, small: true, ghost: true, icon: true, title: '刷新' }, loading ? '…' : '⟳'),
           h(Button, { onClick: () => openCreate(''), disabled: newBusy, small: true, primary: true }, '新建任务'),
         ),
+        // 类型图例：卡片左缘与类型标签用同一套颜色。
+        h(
+          'div',
+          { className: 'c7n-legend', title: '按工作项类型着色' },
+          ISSUE_TYPE_LEGEND.map(([key, label]) =>
+            h(
+              'span',
+              { key, className: `c7n-legend-item c7n-type--${key}` },
+              h('span', { className: 'c7n-dot' }),
+              label,
+            ),
+          ),
+        ),
         h(
           'div',
           { style: { display: 'flex', flex: 1, minHeight: 0, gap: 0 } },
@@ -4139,6 +4631,7 @@ window.__ModuleLoader__.load({
                 onEstimate: saveEstimate,
                 onLogged: () => load(mine, epicSel, userSel),
                 onOpenIssue: (card) => openIssue(card),
+                onStartCompanion,
               })
             : null,
         ),
@@ -4160,14 +4653,33 @@ window.__ModuleLoader__.load({
 
     // ---------- 测试环境 ----------
 
-    /** 测试环境管理：列表 + 新增/编辑 + 删除 + 连通性探测。只存本地，界面不回显明文密码。 */
+    /** 数据库类型选项：与宿主 checkDatabase 支持的驱动一一对应。 */
+    const DB_TYPES = [
+      ['none', '不配置'],
+      ['mysql', 'MySQL'],
+      ['oracle', 'Oracle'],
+      ['gaussdb', 'GaussDB / openGauss'],
+      ['postgresql', 'PostgreSQL'],
+    ]
+
+    /** 默认端口：切类型时把空的端口补上，省得每次都查。 */
+    const DB_DEFAULT_PORT = { mysql: '3306', oracle: '1521', gaussdb: '5432', postgresql: '5432' }
+
+    /**
+     * 测试环境管理：列表 + 新增/编辑 + 删除 + 连通性探测。
+     *
+     * <p>只存本地，界面不回显明文密码。Redis 段固定露出「用户名 / 密码 / 库号」三行，
+     * 不再跟着节点是否填过来决定显不显示——以前节点为空就没有密码输入框，
+     * 单机 Redis 要配个密码根本无从下手。</p>
+     */
     function EnvTab() {
       const [items, setItems] = useState(null)
       const [error, setError] = useState('')
       const [notice, setNotice] = useState('')
       const [editing, setEditing] = useState(null)
       const [busy, setBusy] = useState(false)
-      const [checking, setChecking] = useState(null)
+      const [checking, setChecking] = useState('')
+      const [results, setResults] = useState({})
 
       const load = useCallback(async () => {
         setError('')
@@ -4180,11 +4692,15 @@ window.__ModuleLoader__.load({
       }, [])
       useEffect(() => { load() }, [load])
 
-      const remove = useCallback(async (id) => {
+      const remove = useCallback(async (env) => {
+        const ok = typeof window !== 'undefined' && typeof window.confirm === 'function'
+          ? window.confirm(`删除测试环境「${env.name}」？里面的账号密码与连接信息会一起删掉。`)
+          : true
+        if (!ok) return
         setBusy(true)
         setError('')
         try {
-          await api(`/test-environments?id=${encodeURIComponent(id)}`, { method: 'DELETE' })
+          await api(`/test-environments?id=${encodeURIComponent(env.id)}`, { method: 'DELETE' })
           await load()
         } catch (failure) {
           setError(failure.message)
@@ -4198,55 +4714,79 @@ window.__ModuleLoader__.load({
         setNotice('')
         try {
           const data = await api('/test-environments/check', { body: { id } })
-          const parts = Object.entries(data?.results ?? {}).map(([key, value]) => `${key}: ${value.ok ? '通' : '不通'}（${value.detail}）`)
-          setNotice(`${data?.ok ? '全部通过' : '部分未通过'}　${parts.join('；')}`)
+          setResults((previous) => ({ ...previous, [id]: data?.results ?? {} }))
+          const parts = Object.entries(data?.results ?? {}).map(([key, value]) => `${PROBE_LABEL[key] ?? key}${value.ok ? '通' : '不通'}`)
+          setNotice(`${items?.find((row) => row.id === id)?.name ?? ''}：${data?.ok ? '全部通过' : '有未通过项'}　${parts.join(' / ')}`)
         } catch (failure) {
           setError(failure.message)
         } finally {
-          setChecking(null)
+          setChecking('')
         }
-      }, [])
+      }, [items])
 
       return h(
         'div',
-        { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
+        { style: { display: 'flex', flexDirection: 'column', gap: 12, minHeight: 0 } },
         h(
           'div',
-          { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } },
-          h('h2', { className: 'c7n-section-title', style: { margin: 0 } }, '测试环境'),
+          { className: 'c7n-row', style: { justifyContent: 'space-between' } },
+          h('div', null,
+            h('h2', { className: 'c7n-section-title', style: { margin: 0 } }, '测试环境'),
+            h('div', { className: 'c7n-meta', style: { marginTop: 4 } },
+              '地址、账号密码、数据库与 Redis 连接只存本机，不上传。创建会话时可选其一做真实环境测试。')),
           h(Button, { small: true, primary: true, onClick: () => setEditing({}) }, '新增环境'),
         ),
-        h('p', { className: 'c7n-meta', style: { margin: 0 } },
-          '环境信息（含账号密码、数据库连接）只存本地，不上传；创建会话时可选其一做真实环境测试。'),
         error ? h('div', { className: 'c7n-banner c7n-banner--error' }, error) : null,
         notice ? h('div', { className: 'c7n-banner c7n-banner--ok' }, notice) : null,
         items === null
           ? h('div', { className: 'c7n-meta' }, '加载中…')
           : items.length === 0
-            ? h('div', { className: 'c7n-meta' }, '还没有测试环境，点「新增环境」建一个。')
+            ? h('div', { className: 'c7n-empty' }, '还没有测试环境，点「新增环境」建一个。')
             : h(
                 'div',
-                { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+                { style: { display: 'flex', flexDirection: 'column', gap: 8, overflowY: 'auto', minHeight: 0 } },
                 items.map((env) =>
                   h(
                     'div',
-                    { key: env.id, className: 'c7n-panel-box', style: { padding: '10px 12px' } },
+                    { key: env.id, className: 'c7n-panel-box', style: { padding: '11px 13px' } },
                     h(
                       'div',
-                      { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' } },
-                      h('strong', null, env.name),
+                      { className: 'c7n-row', style: { justifyContent: 'space-between', gap: 8 } },
+                      h('div', { style: { minWidth: 0 } },
+                        h('strong', { style: { fontSize: 13 } }, env.name),
+                        h('div', { className: 'c7n-meta', style: { marginTop: 3, wordBreak: 'break-all' } },
+                          `地址：${env.baseUrl}　认证：${AUTH_LABEL[env.authMode] ?? env.authMode}${env.hasCredentials ? '（已配置凭据）' : ''}`),
+                      ),
                       h(
                         'div',
-                        { className: 'c7n-row', style: { flexWrap: 'nowrap' } },
-                        h(Button, { small: true, ghost: true, disabled: checking === env.id, onClick: () => check(env.id) }, checking === env.id ? '检测中…' : '测试连通性'),
+                        { className: 'c7n-row', style: { flexWrap: 'nowrap', flex: '0 0 auto' } },
+                        h(Button, { small: true, ghost: true, disabled: checking === env.id, onClick: () => check(env.id) },
+                          checking === env.id ? '检测中…' : '测试连通性'),
                         h(Button, { small: true, ghost: true, onClick: () => setEditing(env) }, '编辑'),
-                        h(Button, { small: true, ghost: true, danger: true, disabled: busy, onClick: () => remove(env.id) }, '删除'),
+                        h(Button, { small: true, ghost: true, danger: true, disabled: busy, onClick: () => remove(env) }, '删除'),
                       ),
                     ),
-                    h('div', { className: 'c7n-meta', style: { marginTop: 4, wordBreak: 'break-all' } },
-                      `地址：${env.baseUrl}　认证：${env.authMode}${env.hasCredentials ? '（已配置凭据）' : ''}`),
-                    h('div', { className: 'c7n-meta' },
-                      `数据库：${env.database?.configured ? `${env.database.type} 已配置` : '未配置'}　Redis：${env.redis?.configured ? `${env.redis.nodes.length} 节点` : '未配置'}`),
+                    h('div', { className: 'c7n-row', style: { marginTop: 7, gap: 6 } },
+                      h('span', { className: 'c7n-cmp-chip' },
+                        '数据库 ',
+                        h('b', null, env.database?.configured ? env.database.type : '未配置'),
+                        env.database?.configured ? h('span', null, `　${env.database.host}:${env.database.port}/${env.database.database}`) : null),
+                      h('span', { className: 'c7n-cmp-chip' },
+                        'Redis ',
+                        h('b', null, env.redis?.configured ? `${env.redis.nodes.length} 节点` : '未配置'),
+                        env.redis?.configured ? h('span', null, `　db ${env.redis.db ?? 0}${env.redis.hasPassword ? '　有密码' : ''}`) : null),
+                    ),
+                    results[env.id]
+                      ? h('div', { className: 'c7n-row', style: { marginTop: 7, gap: 6 } },
+                          Object.entries(results[env.id]).map(([key, value]) =>
+                            h('span', {
+                              key,
+                              className: 'c7n-cmp-chip',
+                              title: value.detail || '',
+                              style: value.ok ? { color: TOKEN.success, borderColor: 'transparent', background: `color-mix(in srgb, ${TOKEN.success} 12%, transparent)` } : { color: TOKEN.danger, borderColor: 'transparent', background: `color-mix(in srgb, ${TOKEN.danger} 12%, transparent)` },
+                            }, `${PROBE_LABEL[key] ?? key} ${value.ok ? '通' : '不通'}　${value.elapsedMs ?? 0}ms`),
+                          ))
+                      : null,
                   ),
                 ),
               ),
@@ -4261,7 +4801,17 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** 新增/编辑环境的表单弹窗。明文密码只在提交时出现，编辑时不回显。 */
+    /** 探测项的中文名：结果行与提示都读它，别在两处各写一套。 */
+    const PROBE_LABEL = { gateway: '网关', database: '数据库', redis: 'Redis' }
+    const AUTH_LABEL = { none: '无认证', password: '账号密码', bearer: '临时 token' }
+
+    /**
+     * 新增/编辑环境的表单弹窗。明文密码只在提交时出现，编辑时不回显，留空即沿用旧值。
+     *
+     * <p>Redis 部分：节点、用户名（Redis 6 ACL）、密码、库号（0–15）四项固定可见。
+     * 库号用下拉而不是自由输入——Redis 默认只开 16 个库，写错号等于连到空库，
+     * 探测会「通」但业务数据全看不见。</p>
+     */
     function EnvForm({ env, onClose, onSaved, setError }) {
       const isEdit = Boolean(env?.id)
       const [name, setName] = useState(env?.name ?? '')
@@ -4274,12 +4824,21 @@ window.__ModuleLoader__.load({
       const [dbHost, setDbHost] = useState(env?.database?.host ?? '')
       const [dbPort, setDbPort] = useState(String(env?.database?.port ?? ''))
       const [dbName, setDbName] = useState(env?.database?.database ?? '')
-      const [dbUser, setDbUser] = useState('')
+      const [dbUser, setDbUser] = useState(env?.database?.username ?? '')
       const [dbPassword, setDbPassword] = useState('')
       const [redisNodes, setRedisNodes] = useState((env?.redis?.nodes ?? []).join(', '))
+      const [redisUser, setRedisUser] = useState(env?.redis?.username ?? '')
       const [redisPassword, setRedisPassword] = useState('')
+      const [redisDb, setRedisDb] = useState(String(env?.redis?.db ?? 0))
+      const [showRedisSecret, setShowRedisSecret] = useState(false)
       const [saving, setSaving] = useState(false)
       const [localError, setLocalError] = useState('')
+
+      // 换数据库类型时把空端口补成该类型的默认值，已有值不动。
+      const pickDbType = useCallback((next) => {
+        setDbType(next)
+        setDbPort((current) => (String(current ?? '').trim() ? current : (DB_DEFAULT_PORT[next] ?? '')))
+      }, [])
 
       const submit = async () => {
         setLocalError('')
@@ -4293,10 +4852,22 @@ window.__ModuleLoader__.load({
         }
         if (isEdit) body.id = env.id
         if (dbType !== 'none') {
-          body.database = { type: dbType, host: dbHost.trim(), port: Number(dbPort) || 0, database: dbName.trim(), username: dbUser, password: dbPassword }
+          body.database = {
+            type: dbType,
+            host: dbHost.trim(),
+            port: Number(dbPort) || 0,
+            database: dbName.trim(),
+            username: dbUser.trim(),
+            password: dbPassword,
+          }
         }
         if (redisNodes.trim()) {
-          body.redis = { nodes: redisNodes.split(/[,，]/).map((row) => row.trim()).filter(Boolean), password: redisPassword }
+          body.redis = {
+            nodes: redisNodes.split(/[,，\s]+/).map((row) => row.trim()).filter(Boolean),
+            username: redisUser.trim(),
+            password: redisPassword,
+            db: Number(redisDb) || 0,
+          }
         }
         setSaving(true)
         try {
@@ -4317,32 +4888,35 @@ window.__ModuleLoader__.load({
         },
         h(
           'div',
-          { className: 'c7n-modal', style: { width: 560, maxHeight: '84vh', overflowY: 'auto' } },
+          { className: 'c7n-modal', style: { width: 620, maxHeight: '86vh', overflowY: 'auto' } },
           h(
             'div',
             { className: 'c7n-modal-head' },
             h('h2', { className: 'c7n-modal-title' }, isEdit ? '编辑测试环境' : '新增测试环境'),
             h(Button, { onClick: onClose, small: true, ghost: true, icon: true, title: '关闭' }, '✕'),
           ),
+          h('div', { className: 'c7n-section-title', style: { marginTop: 0 } }, '网关'),
           h(Row, { label: '名称' }, h('input', { className: 'c7n-input', value: name, onChange: (e) => setName(e.target.value), placeholder: '如：本地测试环境' })),
           h(Row, { label: '测试地址' }, h('input', { className: 'c7n-input', value: baseUrl, onChange: (e) => setBaseUrl(e.target.value), placeholder: 'http://网关地址' })),
           h(Row, { label: '认证方式' }, h(Select, {
             value: authMode, onChange: setAuthMode,
-            options: [['none', '无认证'], ['password', '账号密码'], ['bearer', '临时 token']].map(([id, n]) => ({ id, name: n })),
+            options: Object.entries(AUTH_LABEL).map(([id, label]) => ({ id, name: label })),
             placeholder: '选择',
           })),
           authMode === 'password'
             ? h('div', null,
-                h(Row, { label: '账号' }, h('input', { className: 'c7n-input', value: username, onChange: (e) => setUsername(e.target.value) })),
+                h(Row, { label: '账号' }, h('input', { className: 'c7n-input', value: username, onChange: (e) => setUsername(e.target.value), placeholder: isEdit ? '不填则不修改' : '' })),
                 h(Row, { label: '密码' }, h('input', { className: 'c7n-input', type: 'password', value: password, onChange: (e) => setPassword(e.target.value), placeholder: isEdit ? '不填则不修改' : '' })),
               )
             : null,
           authMode === 'bearer'
             ? h(Row, { label: 'token' }, h('input', { className: 'c7n-input', type: 'password', value: bearerToken, onChange: (e) => setBearerToken(e.target.value), placeholder: isEdit ? '不填则不修改' : '' }))
             : null,
-          h(Row, { label: '数据库' }, h(Select, {
-            value: dbType, onChange: setDbType,
-            options: [['none', '不配置'], ['mysql', 'MySQL'], ['oracle', 'Oracle'], ['gaussdb', 'GaussDB/openGauss'], ['postgresql', 'PostgreSQL']].map(([id, n]) => ({ id, name: n })),
+
+          h('div', { className: 'c7n-section-title' }, '数据库'),
+          h(Row, { label: '类型' }, h(Select, {
+            value: dbType, onChange: pickDbType,
+            options: DB_TYPES.map(([id, label]) => ({ id, name: label })),
             placeholder: '选择',
           })),
           dbType !== 'none'
@@ -4350,18 +4924,51 @@ window.__ModuleLoader__.load({
                 h(Row, { label: '主机:端口' },
                   h('div', { className: 'c7n-row', style: { flexWrap: 'nowrap' } },
                     h('input', { className: 'c7n-input', value: dbHost, onChange: (e) => setDbHost(e.target.value), placeholder: 'host' }),
-                    h('input', { className: 'c7n-input', value: dbPort, onChange: (e) => setDbPort(e.target.value), placeholder: '端口', style: { width: 90 } }),
+                    h('input', { className: 'c7n-input', value: dbPort, onChange: (e) => setDbPort(e.target.value), placeholder: '端口', style: { width: 96 } }),
                   ),
                 ),
-                h(Row, { label: '库名' }, h('input', { className: 'c7n-input', value: dbName, onChange: (e) => setDbName(e.target.value) })),
-                h(Row, { label: '库账号' }, h('input', { className: 'c7n-input', value: dbUser, onChange: (e) => setDbUser(e.target.value) })),
+                h(Row, { label: '库名' }, h('input', { className: 'c7n-input', value: dbName, onChange: (e) => setDbName(e.target.value), placeholder: dbType === 'oracle' ? 'SID 或服务名' : 'database' })),
+                h(Row, { label: '库账号' }, h('input', { className: 'c7n-input', value: dbUser, onChange: (e) => setDbUser(e.target.value), placeholder: isEdit ? '不填则不修改' : '' })),
                 h(Row, { label: '库密码' }, h('input', { className: 'c7n-input', type: 'password', value: dbPassword, onChange: (e) => setDbPassword(e.target.value), placeholder: isEdit ? '不填则不修改' : '' })),
               )
             : null,
-          h(Row, { label: 'Redis 节点' }, h('input', { className: 'c7n-input', value: redisNodes, onChange: (e) => setRedisNodes(e.target.value), placeholder: 'host:port，多个用逗号分隔' })),
-          redisNodes.trim()
-            ? h(Row, { label: 'Redis 密码' }, h('input', { className: 'c7n-input', type: 'password', value: redisPassword, onChange: (e) => setRedisPassword(e.target.value), placeholder: '可空' }))
-            : null,
+
+          h('div', { className: 'c7n-section-title' }, 'Redis'),
+          h(Row, { label: '节点' }, h('input', {
+            className: 'c7n-input',
+            value: redisNodes,
+            onChange: (e) => setRedisNodes(e.target.value),
+            placeholder: 'host:port，多个用逗号分隔',
+          })),
+          // 这三行固定露出：以前的规则是「填了节点才显示密码」，单机 Redis 要配密码就没入口。
+          h(Row, { label: '用户名' }, h('input', {
+            className: 'c7n-input',
+            value: redisUser,
+            onChange: (e) => setRedisUser(e.target.value),
+            placeholder: '可空（Redis 6 以上 ACL 才需要）',
+          })),
+          h(Row, { label: '密码' }, h(
+            'div',
+            { className: 'c7n-row', style: { flexWrap: 'nowrap' } },
+            h('input', {
+              className: 'c7n-input',
+              type: showRedisSecret ? 'text' : 'password',
+              value: redisPassword,
+              onChange: (e) => setRedisPassword(e.target.value),
+              placeholder: isEdit && env?.redis?.hasPassword ? '不填则沿用已保存的密码' : '可空',
+            }),
+            h(Button, { small: true, ghost: true, onClick: () => setShowRedisSecret((value) => !value) },
+              showRedisSecret ? '隐藏' : '显示'),
+          )),
+          h(Row, { label: '库号' }, h(Select, {
+            value: redisDb,
+            onChange: setRedisDb,
+            options: Array.from({ length: 16 }, (_, index) => ({ id: String(index), name: `db ${index}` })),
+            placeholder: 'db 0',
+          })),
+          h('div', { className: 'c7n-meta', style: { marginTop: -4, marginBottom: 10, paddingLeft: 88 } },
+            '库号对应 Redis 的 SELECT 序号（默认 0–15）。密码与库号都会在「测试连通性」里一起验证。'),
+
           localError ? h('div', { className: 'c7n-banner c7n-banner--error', style: { marginBottom: 8 } }, localError) : null,
           h(
             'div',
@@ -4374,6 +4981,908 @@ window.__ModuleLoader__.load({
     }
 
     // ---------- 主面板 ----------
+
+    /**
+     * 极简 Markdown：标题、列表、加粗、行内代码、代码块。
+     * 模型回答九成是这几样，够用；引一个渲染库反而要额外体积和样式冲突。
+     */
+    function inlineRich(value, keyPrefix) {
+      return String(value ?? '')
+        .split(/(\*\*[^*]+\*\*|`[^`]+`)/g)
+        .filter(Boolean)
+        .map((part, index) => {
+          if (part.startsWith('**') && part.endsWith('**')) return h('strong', { key: `${keyPrefix}-${index}` }, part.slice(2, -2))
+          if (part.startsWith('`') && part.endsWith('`')) return h('code', { key: `${keyPrefix}-${index}`, className: 'c7n-answer-inline' }, part.slice(1, -1))
+          return part
+        })
+    }
+
+    function parseAnswer(raw) {
+      const lines = String(raw ?? '').split('\n')
+      const out = []
+      let list = null
+      let code = null
+      const flushList = () => {
+        if (!list) return
+        out.push(h('ul', { key: `list-${out.length}`, className: 'c7n-answer-list' }, list))
+        list = null
+      }
+      for (const line of lines) {
+        if (line.trim().startsWith('```')) {
+          if (code) {
+            out.push(h('pre', { key: `code-${out.length}`, className: 'c7n-answer-code' }, code.join('\n')))
+            code = null
+          } else {
+            flushList()
+            code = []
+          }
+          continue
+        }
+        if (code) { code.push(line); continue }
+        const heading = /^#{1,4}\s+(.*)$/.exec(line)
+        if (heading) { flushList(); out.push(h('div', { key: `head-${out.length}`, className: 'c7n-answer-head' }, inlineRich(heading[1], `head-${out.length}`))); continue }
+        const bullet = /^\s*[-*]\s+(.*)$/.exec(line)
+        if (bullet) {
+          list ??= []
+          list.push(h('li', { key: `item-${out.length}-${list.length}` }, inlineRich(bullet[1], `item-${out.length}-${list.length}`)))
+          continue
+        }
+        flushList()
+        if (!line.trim()) continue
+        out.push(h('p', { key: `para-${out.length}`, className: 'c7n-answer-p' }, inlineRich(line, `para-${out.length}`)))
+      }
+      if (code) out.push(h('pre', { key: `code-${out.length}`, className: 'c7n-answer-code' }, code.join('\n')))
+      flushList()
+      return out
+    }
+
+    function AnswerText({ text }) {
+      return h('div', null, parseAnswer(text))
+    }
+
+    /**
+     * AI 伙伴：面板里直接和模型聊猪齿鱼。
+     *
+     * <p>一次 POST 换一条 SSE 事件流：增量文字、工具调用、工具结果、报错都即时到达。
+     * 工具在宿主半区执行，和会话里的 choerodon_* 是同一套实现；
+     * 这里只负责展示，不把平台凭据或请求细节带进浏览器。</p>
+     */
+    function CompanionTab({ state, setError, kickoff, onKickoffHandled }) {
+      const [info, setInfo] = useState(null)
+      /** 会话列表（标题/条数）与当前会话。 */
+      const [sessions, setSessions] = useState([])
+      const [sessionId, setSessionId] = useState('')
+      const [title, setTitle] = useState('')
+      /** 当前会话绑定的工作项与技能（从工作项抽屉开会话时写进会话文件）。 */
+      const [binding, setSessionBinding] = useState({ issue: null, skill: null })
+      const [loadingSession, setLoadingSession] = useState(false)
+      const [deleting, setDeleting] = useState('')
+      const [messages, setMessages] = useState([])
+      const [draft, setDraft] = useState('')
+      const [busy, setBusy] = useState(false)
+      const [localError, setLocalError] = useState('')
+      const [needsRestart, setNeedsRestart] = useState(false)
+      /** 平台 AI 伙伴的技能目录（组织+项目维度）。 */
+      const [skills, setSkills] = useState([])
+      const [skillCode, setSkillCode] = useState(() => {
+        try { return localStorage.getItem(SKILL_STORE) ?? '' } catch { return '' }
+      })
+      const abortRef = useRef(null)
+      const scrollRef = useRef(null)
+      /**
+       * 主动「切走 / 删别的会话」时，本地这条流安静收掉，别写「已停止」也别弹错；
+       * 宿主那边从 0.14 起不随连接中断，这一轮会继续跑完。
+       */
+      const detachRef = useRef(false)
+      const detach = useCallback(() => {
+        detachRef.current = true
+        try { abortRef.current?.abort() } catch {}
+      }, [])
+      /** 只做一次「列表 → 选第一个/建一个」的引导；之后 meta 变化不该重载会话。 */
+      const bootstrapped = useRef(false)
+      /**
+       * 已经处理过的 kickoff 对象。effect 的依赖里带着 send/openSession 这些会变的函数，
+       * 不用对象身份挡一下，建会话那几步之间的重渲染会重复建出第二个会话。
+       */
+      const handledKickoff = useRef(null)
+
+      /** 把后端事件里的一句话包装成界面消息。 */
+      const toViewMessage = useCallback((row, session, index) => ({
+        id: `${session}-${index}`,
+        role: row.role === 'assistant' ? 'assistant' : 'user',
+        text: String(row.text ?? ''),
+        tools: (Array.isArray(row.tools) ? row.tools : []).map((tool, at) => ({
+          id: `${index}-${at}`,
+          label: tool.label ?? '',
+          summary: tool.summary ?? '',
+          ok: tool.ok === true,
+          ...(tool.image?.attachmentId ? { image: tool.image } : {}),
+          ...(tool.file?.name ? { file: tool.file } : {}),
+        })),
+        skillName: row.skillName ?? '',
+        draft: row.draft === true,
+      }), [])
+
+      useEffect(() => {
+        api('/companion/info')
+          .then((value) => { setInfo(value); setNeedsRestart(false) })
+          .catch((failure) => {
+            // 404「宿主没有这条接口」= 界面已是新版、进程还加载着旧 index.js：重启才生效。
+            if (String(failure?.message ?? '').includes('宿主没有这条接口')) setNeedsRestart(true)
+            else setLocalError(failure.message)
+          })
+      }, [])
+
+      const refreshSessions = useCallback(async () => {
+        const value = await api('/companion/sessions')
+        const list = Array.isArray(value?.sessions) ? value.sessions : []
+        setSessions(list)
+        return list
+      }, [])
+
+      const openSession = useCallback(async (id) => {
+        if (!id) return
+        setLoadingSession(true)
+        try {
+          const value = await api(`/companion/sessions/get?id=${encodeURIComponent(id)}`)
+          const session = value?.session
+          if (!session) throw new Error('会话不存在或已删除')
+          setSessionId(session.id)
+          setTitle(session.title || '')
+          setSessionBinding({ issue: session.issue ?? null, skill: session.skill ?? null })
+          setMessages((session.messages ?? []).map((row, index) => toViewMessage(row, session.id, index)))
+          try { localStorage.setItem(LAST_STORE, session.id) } catch {}
+        } catch (failure) {
+          const message = failure?.message ?? '读取会话失败'
+          if (String(message).includes('宿主没有这条接口')) setNeedsRestart(true)
+          else setLocalError(message)
+        } finally {
+          setLoadingSession(false)
+        }
+      }, [toViewMessage])
+
+      // 进页签先拉会话列表；一个都没有就建一个，避免空白面板。只跑一次。
+      useEffect(() => {
+        if (!info || bootstrapped.current) return
+        bootstrapped.current = true
+        let cancelled = false
+        ;(async () => {
+          try {
+            const list = await refreshSessions()
+            if (cancelled) return
+            let remembered = ''
+            try { remembered = localStorage.getItem(LAST_STORE) || '' } catch {}
+            const preferred = list.find((row) => row.id === remembered)
+            if (list.length) {
+              await openSession(preferred ? preferred.id : list[0].id)
+            } else {
+              const created = await api('/companion/sessions/new', { body: {} })
+              if (cancelled) return
+              await refreshSessions()
+              await openSession(created?.session?.id)
+            }
+          } catch (failure) {
+            const message = failure?.message ?? '读取会话失败'
+            if (String(message).includes('宿主没有这条接口')) setNeedsRestart(true)
+            else setLocalError(message)
+          }
+        })()
+        return () => { cancelled = true }
+      }, [info, openSession, refreshSessions])
+
+      const newSession = useCallback(async () => {
+        // 有一轮在跑也能新建：本地这条流收掉就行，宿主会把它跑完并存进原会话。
+        if (busy) detach()
+        setLocalError('')
+        try {
+          const created = await api('/companion/sessions/new', { body: {} })
+          await refreshSessions()
+          await openSession(created?.session?.id)
+          setDraft('')
+        } catch (failure) {
+          setLocalError(failure?.message ?? '新建会话失败')
+        }
+      }, [busy, detach, openSession, refreshSessions])
+
+      const renameSession = useCallback(async () => {
+        if (!sessionId || busy) return
+        const next = typeof window !== 'undefined' && typeof window.prompt === 'function'
+          ? window.prompt('会话名称', title || '新对话')
+          : null
+        if (next === null) return
+        try {
+          const value = await api('/companion/sessions/rename', { body: { id: sessionId, title: next } })
+          setTitle(value?.title ?? title)
+          await refreshSessions()
+        } catch (failure) {
+          setLocalError(failure?.message ?? '重命名失败')
+        }
+      }, [busy, refreshSessions, sessionId, title])
+
+      const clearSession = useCallback(async () => {
+        if (!sessionId) return
+        const running = sessions.some((row) => row.id === sessionId && row.running)
+        const ok = typeof window !== 'undefined' && typeof window.confirm === 'function'
+          ? window.confirm(`清空这个会话里的消息？会话本身保留。${running ? '这一轮还在跑，会先停下来。' : ''}`)
+          : true
+        if (!ok) return
+        if (busy) detach()
+        if (running) api('/companion/sessions/stop', { body: { id: sessionId } }).catch(() => {})
+        try {
+          await api('/companion/sessions/clear', { body: { id: sessionId } })
+          setMessages([])
+          await refreshSessions()
+        } catch (failure) {
+          setLocalError(failure?.message ?? '清空失败')
+        }
+      }, [busy, detach, refreshSessions, sessionId, sessions])
+
+      /** 删会话是真删：删完切成下一个；一个不剩就自动建一个。 */
+      const removeSession = useCallback(async (id, name) => {
+        // 只挡「另一个删除正在进行」这一种情况：别的会话在跑不影响删这个。
+        if (deleting) return
+        const target = sessions.find((row) => row.id === id) ?? null
+        const running = target?.running === true
+        const ok = typeof window !== 'undefined' && typeof window.confirm === 'function'
+          ? window.confirm(`删除会话「${name || '未命名'}」？${running ? '这一轮还在跑，会先停下来。' : ''}删了就找不回来。`)
+          : true
+        if (!ok) return
+        setDeleting(id)
+        setLocalError('')
+        try {
+          if (id === sessionId) {
+            // 删的是当前正在看的那条：先把本地这条流收掉，别让它在界面上继续吐字。
+            detach()
+            api('/companion/sessions/stop', { body: { id } }).catch(() => {})
+          }
+          await api('/companion/sessions/delete', { body: { id } })
+          let list = await refreshSessions()
+          if (!list.length) {
+            const created = await api('/companion/sessions/new', { body: {} })
+            list = await refreshSessions()
+            await openSession(created?.session?.id)
+            return
+          }
+          if (id === sessionId) await openSession(list[0].id)
+        } catch (failure) {
+          setLocalError(failure?.message ?? '删除失败')
+        } finally {
+          setDeleting('')
+        }
+      }, [deleting, detach, openSession, refreshSessions, sessionId, sessions])
+
+      // 技能目录拿不到就当没有（组织没装 cagent 也正常），不挡对话。
+      useEffect(() => {
+        if (!info?.loggedIn) return
+        api('/skills')
+          .then((value) => {
+            const list = Array.isArray(value?.skills) ? value.skills : []
+            setSkills(list)
+            // 之前选的技能没了（换项目/被下线）就退回「不使用技能」。
+            setSkillCode((current) => (current && !list.some((row) => row.code === current) ? '' : current))
+          })
+          .catch((failure) => {
+            setSkills([])
+            // 技能路由 404 = 宿主还是 0.10.0 之前的版本，重启才有的东西。
+            if (String(failure?.message ?? '').includes('宿主没有这条接口')) setNeedsRestart(true)
+          })
+      }, [info?.loggedIn, info?.project])
+
+      const pickSkill = useCallback((next) => {
+        setSkillCode(next)
+        try {
+          if (next) localStorage.setItem(SKILL_STORE, next)
+          else localStorage.removeItem(SKILL_STORE)
+        } catch {}
+      }, [])
+
+      useEffect(() => {
+        const node = scrollRef.current
+        if (node) node.scrollTop = node.scrollHeight
+      }, [messages])
+
+      /** 只改最后一条 assistant 消息：流式增量、工具结果都落在这一条上。 */
+      const patchLast = useCallback((mutate) => {
+        setMessages((rows) => {
+          if (!rows.length) return rows
+          const next = rows.slice()
+          const last = { ...next[next.length - 1] }
+          last.tools = Array.isArray(last.tools) ? last.tools.slice() : []
+          mutate(last)
+          next[next.length - 1] = last
+          return next
+        })
+      }, [])
+
+      const stop = useCallback(() => {
+        // 先让宿主停下来（模型跑在宿主里），再结束本地这条流；
+        // 只 abort 本地 fetch 是不够的——宿主那边会继续跑。
+        if (sessionId) api('/companion/sessions/stop', { body: { id: sessionId } }).catch(() => {})
+        abortRef.current?.abort()
+        // 后台跑着、本地并没有流时也要立刻把「运行中」标记刷掉。
+        refreshSessions().catch(() => {})
+      }, [refreshSessions, sessionId])
+
+      const send = useCallback(async (raw, options = {}) => {
+        const value = String(raw ?? '').trim()
+        if (!value || busy) return
+        // 正文里 @技能名 优先于下拉选择：和平台「@角色」的用法一致。
+        const mentioned = skills.find((row) => row.name && value.includes(`@${row.name}`))
+        const useSkill = options.skill || mentioned?.code || skillCode
+        // options.sessionId / options.fresh：从工作项抽屉开会话时，会话刚建好、state 还没刷新，
+        // 必须显式传入会话 id，并从空白历史开始渲染，不能把上一个会话的消息带进来。
+        const activeSession = options.sessionId || sessionId
+        const base = options.fresh ? [] : messages
+        const story = [...base, { id: `u-${Date.now()}`, role: 'user', text: value, tools: [] }]
+        setMessages([...story, { id: `a-${Date.now()}`, role: 'assistant', text: '', tools: [], streaming: true, skillName: mentioned?.name || '' }])
+        setDraft('')
+        setLocalError('')
+        setBusy(true)
+        const controller = new AbortController()
+        abortRef.current = controller
+        try {
+          const response = await fetch(new URL('choerodon/companion/chat', document.baseURI).href, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              // 会话模式下历史在宿主那边，这里只送这一句话；没会话时退回整段历史。
+              sessionId: activeSession || undefined,
+              ...(activeSession ? { message: value } : { messages: story.map((row) => ({ role: row.role, content: row.text })) }),
+              ...(useSkill ? { skill: useSkill } : {}),
+            }),
+            credentials: 'same-origin',
+            signal: controller.signal,
+          })
+          if (!response.ok || !response.body) {
+            const rawText = await response.text()
+            let message = `请求失败（HTTP ${response.status}）`
+            try { message = JSON.parse(rawText)?.message || message } catch {}
+            throw new Error(message)
+          }
+          const reader = response.body.getReader()
+          const decoder = new TextDecoder()
+          let buffer = ''
+          let finished = false
+          while (!finished) {
+            const { value: chunk, done } = await reader.read()
+            if (done) break
+            buffer += decoder.decode(chunk, { stream: true })
+            let index
+            while ((index = buffer.indexOf('\n\n')) >= 0) {
+              const frame = buffer.slice(0, index)
+              buffer = buffer.slice(index + 2)
+              const line = frame.split('\n').find((item) => item.startsWith('data:'))
+              if (!line) continue
+              let event
+              try { event = JSON.parse(line.slice(5).trim()) } catch { continue }
+              if (event.t === 'meta') {
+                setInfo((previous) => ({
+                  ...(previous ?? {}),
+                  provider: event.provider,
+                  model: event.model,
+                  project: event.project,
+                  toolCount: event.tools ?? previous?.toolCount ?? 0,
+                  ready: true,
+                }))
+              } else if (event.t === 'skill') {
+                patchLast((row) => { row.skillName = event.name })
+              } else if (event.t === 'delta') {
+                patchLast((row) => { row.text += event.text })
+              } else if (event.t === 'tool') {
+                patchLast((row) => { row.tools.push({ id: event.id, label: event.label, summary: '执行中…', ok: null }) })
+              } else if (event.t === 'image') {
+                patchLast((row) => {
+                  row.tools = row.tools.map((tool) => (tool.id === event.id
+                    ? { ...tool, image: { attachmentId: event.attachmentId, mediaType: event.mediaType } }
+                    : tool))
+                })
+              } else if (event.t === 'file') {
+                patchLast((row) => {
+                  row.tools = row.tools.map((tool) => (tool.id === event.id
+                    ? { ...tool, file: { name: event.name, label: event.label, rows: event.rows, columns: event.columns } }
+                    : tool))
+                })
+              } else if (event.t === 'tool-result') {
+                patchLast((row) => {
+                  row.tools = row.tools.map((tool) => (tool.id === event.id ? { ...tool, summary: event.summary, ok: event.ok } : tool))
+                })
+              } else if (event.t === 'note') {
+                patchLast((row) => { row.text += `${row.text ? '\n\n' : ''}_${event.text}_` })
+              } else if (event.t === 'error') {
+                throw new Error(event.message)
+              } else if (event.t === 'done') {
+                finished = true
+              }
+            }
+          }
+          patchLast((row) => { row.streaming = false })
+          // 标题可能是首条问题自动生成的，刷新列表顺带把标题同步过来。
+          const list = await refreshSessions().catch(() => null)
+          const current = Array.isArray(list) ? list.find((row) => row.id === sessionId) : null
+          if (current?.title) setTitle(current.title)
+        } catch (error) {
+          // 主动切走/删会话：本地流安静收掉，不写「已停止」也不弹错（宿主还在跑）。
+          if (detachRef.current) {
+            detachRef.current = false
+            patchLast((row) => { row.streaming = false })
+            return
+          }
+          const aborted = error?.name === 'AbortError'
+          const message = aborted ? '已停止' : (error?.message || '对话失败')
+          if (!aborted) {
+            if (String(message).includes('宿主没有这条接口')) setNeedsRestart(true)
+            else setLocalError(message)
+          }
+          try { controller.abort() } catch {}
+          patchLast((row) => {
+            row.streaming = false
+            if (aborted) row.text += `${row.text ? '\n\n' : ''}（已停止）`
+          })
+        } finally {
+          abortRef.current = null
+          setBusy(false)
+        }
+      }, [busy, messages, patchLast, refreshSessions, sessionId, skills, skillCode])
+
+      /**
+       * 一键开工：宿主建会话并直接跑第一轮，这里只负责把事件流画出来。
+       *
+       * <p>不再在客户端做「建会话 → 读会话 → 发第一轮」三步：那样每一步之间都可能被
+       * React 重渲染打断（effect 的 cleanup 把在途请求标记成 cancelled），
+       * 结果就是会话建出来了、第一轮没发出去。现在只有一次请求，宿主内部保证顺序。</p>
+       */
+      const startKickoff = useCallback(async (task) => {
+        if (!task || busy) return
+        const issueNum = String(task.issue?.num ?? '')
+        const summary = String(task.issue?.summary ?? '')
+        const skillName = String(task.skill?.name ?? '')
+        const promptText = task.prompt || (skillName
+          ? `现在用「${skillName}」技能开始处理工作项 ${issueNum}${summary ? `（${summary}）` : ''}。`
+            + '按这个技能的步骤直接做完：先读工作项详情与截图，再产出结果；只有技能要求先交我审阅、或者必须由我拍板的地方才停下来问。'
+          : `请处理工作项 ${issueNum}${summary ? `（${summary}）` : ''}：先读工作项详情与截图，再按需要产出结果。`)
+        const controller = new AbortController()
+        abortRef.current = controller
+        setBusy(true)
+        setLocalError('')
+        setMessages([
+          { id: 'u-kick', role: 'user', text: promptText, tools: [] },
+          { id: 'a-kick', role: 'assistant', text: '', tools: [], streaming: true, skillName },
+        ])
+        try {
+          const response = await fetch(new URL('choerodon/companion/kickoff', document.baseURI).href, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ issue: task.issue, skill: task.skill }),
+            credentials: 'same-origin',
+            signal: controller.signal,
+          })
+          if (!response.ok || !response.body) {
+            const rawText = await response.text()
+            let message = `请求失败（HTTP ${response.status}）`
+            try { message = JSON.parse(rawText)?.message || message } catch {}
+            throw new Error(message)
+          }
+          const reader = response.body.getReader()
+          const decoder = new TextDecoder()
+          let buffer = ''
+          let finished = false
+          while (!finished) {
+            const { value: chunk, done } = await reader.read()
+            if (done) break
+            buffer += decoder.decode(chunk, { stream: true })
+            let index
+            while ((index = buffer.indexOf('\n\n')) >= 0) {
+              const frameText = buffer.slice(0, index)
+              buffer = buffer.slice(index + 2)
+              const line = frameText.split('\n').find((item) => item.startsWith('data:'))
+              if (!line) continue
+              let event
+              try { event = JSON.parse(line.slice(5).trim()) } catch { continue }
+              if (event.t === 'session') {
+                setSessionId(event.id)
+                setTitle(event.title || '')
+                setSessionBinding({ issue: task.issue ?? null, skill: task.skill ?? null })
+                try { localStorage.setItem(LAST_STORE, event.id) } catch {}
+              } else if (event.t === 'meta') {
+                setInfo((previous) => ({
+                  ...(previous ?? {}),
+                  provider: event.provider,
+                  model: event.model,
+                  project: event.project,
+                  toolCount: event.tools ?? previous?.toolCount ?? 0,
+                  ready: true,
+                }))
+              } else if (event.t === 'skill') {
+                patchLast((row) => { row.skillName = event.name })
+              } else if (event.t === 'delta') {
+                patchLast((row) => { row.text += event.text })
+              } else if (event.t === 'tool') {
+                patchLast((row) => { row.tools.push({ id: event.id, label: event.label, summary: '执行中…', ok: null }) })
+              } else if (event.t === 'image') {
+                patchLast((row) => {
+                  row.tools = row.tools.map((tool) => (tool.id === event.id
+                    ? { ...tool, image: { attachmentId: event.attachmentId, mediaType: event.mediaType } }
+                    : tool))
+                })
+              } else if (event.t === 'file') {
+                patchLast((row) => {
+                  row.tools = row.tools.map((tool) => (tool.id === event.id
+                    ? { ...tool, file: { name: event.name, label: event.label, rows: event.rows, columns: event.columns } }
+                    : tool))
+                })
+              } else if (event.t === 'tool-result') {
+                patchLast((row) => {
+                  row.tools = row.tools.map((tool) => (tool.id === event.id ? { ...tool, summary: event.summary, ok: event.ok } : tool))
+                })
+              } else if (event.t === 'note') {
+                patchLast((row) => { row.text += `${row.text ? '\n\n' : ''}_${event.text}_` })
+              } else if (event.t === 'error') {
+                throw new Error(event.message)
+              } else if (event.t === 'done') {
+                finished = true
+              }
+            }
+          }
+          patchLast((row) => { row.streaming = false })
+          await refreshSessions().catch(() => null)
+        } catch (error) {
+          if (detachRef.current) {
+            detachRef.current = false
+            patchLast((row) => { row.streaming = false })
+            return
+          }
+          const aborted = error?.name === 'AbortError'
+          const message = aborted ? '已停止' : (error?.message || '开工失败')
+          if (!aborted) {
+            if (String(message).includes('宿主没有这条接口')) setNeedsRestart(true)
+            else setLocalError(message)
+          }
+          try { controller.abort() } catch {}
+          patchLast((row) => {
+            row.streaming = false
+            if (aborted) row.text += `${row.text ? '\n\n' : ''}（已停止）`
+          })
+        } finally {
+          abortRef.current = null
+          setBusy(false)
+        }
+      }, [busy, patchLast, refreshSessions])
+
+      /**
+       * 从工作项抽屉过来的「一键开工」：页签挂载时触发一次。
+       *
+       * <p>依赖数组故意留空：带上 send / busy 这类每次重渲染都会换的东西，
+       * effect 会重跑，上一次的 cleanup 把在途请求标成 cancelled，第一轮就没了
+       * （0.12.2 的故障：会话建出来、消息 0 条）。kickoff 只会由面板在切页签前注入，
+       * 所以「挂载时读一次 prop」就够了。</p>
+       */
+      useEffect(() => {
+        if (!kickoff) return
+        startKickoff(kickoff)
+        onKickoffHandled?.()
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [])
+
+      /**
+       * 有会话在后台跑时每 3 秒看一眼。跑完了就把当前会话重新读出来——
+       * 切走再回来时，正在跑的那一轮不会因为面板卸载而消失。
+       */
+      useEffect(() => {
+        if (!sessions.some((row) => row.running)) return undefined
+        const timer = setInterval(async () => {
+          const list = await refreshSessions().catch(() => null)
+          if (!list) return
+          const target = list.find((row) => row.id === sessionId)
+          if (target && !target.running && !busy) openSession(sessionId)
+        }, 3000)
+        return () => clearInterval(timer)
+      }, [sessions, refreshSessions, sessionId, busy, openSession])
+
+      const quick = useMemo(() => ([
+        '我今天要做哪些任务？',
+        '帮我总结一下当前看板里在做的任务',
+        '最近有哪些新分给我的工作项？',
+      ]), [])
+      const pickedSkill = skills.find((row) => row.code === skillCode) ?? null
+      /** 当前会话这一轮是不是还在后台跑（切走再回来时可以看出来）。 */
+      const currentRunning = sessions.some((row) => row.id === sessionId && row.running)
+      /** 后台在跑、本地没有流：界面要显示「正在生成」并给出停止按钮。 */
+      const watchingRun = currentRunning && !busy
+      const lastMessage = messages.length ? messages[messages.length - 1] : null
+
+      const loggedIn = Boolean(state?.loggedIn) || Boolean(info?.loggedIn)
+      const model = info?.model || ''
+      const project = info?.project || ''
+
+      return h(
+        'div',
+        { className: 'c7n-cmp' },
+        // 左侧会话栏：和看板泳道一样是带底色的容器，新建/切换/删除都在这里。
+        h(
+          'aside',
+          { className: 'c7n-cmp-rail' },
+          h(
+            'div',
+            { className: 'c7n-cmp-railhead' },
+            h('span', null, '会话'),
+            // 有会话在跑时也能新建：newSession 会先把本地流 detach 掉，宿主那轮继续跑。
+            h(Button, { small: true, primary: true, disabled: needsRestart, onClick: newSession }, '新建'),
+          ),
+          h(
+            'div',
+            { className: 'c7n-cmp-list' },
+            sessions.length
+              ? sessions.map((row) =>
+                  h(
+                    'div',
+                    { key: row.id, className: `c7n-cmp-item${row.id === sessionId ? ' c7n-cmp-item--on' : ''}` },
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'c7n-cmp-hit',
+                        title: [row.title, row.issueNum, row.skillName].filter(Boolean).join(' · '),
+                        // 别的会话在跑时也能切走：本地这条流收掉，宿主继续跑完。
+                        onClick: () => {
+                          if (row.id === sessionId) return
+                          if (busy) detach()
+                          openSession(row.id)
+                        },
+                      },
+                      h('span', { className: 'c7n-cmp-itemt' }, row.title || '未命名'),
+                      h(
+                        'span',
+                        { className: 'c7n-cmp-itemmeta' },
+                        row.issueNum ? h('span', { className: 'c7n-cmp-tag' }, row.issueNum) : null,
+                        row.running ? h('span', { className: 'c7n-cmp-live' }, '运行中') : null,
+                        !row.running && row.updatedAt ? h('span', null, relativeTime(row.updatedAt)) : null,
+                      ),
+                    ),
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'c7n-cmp-del',
+                        title: row.running ? '删除这个会话（会先停下正在跑的这一轮）' : '删除这个会话',
+                        'aria-label': '删除这个会话',
+                        // 只挡「另一个删除正在进行」：有别的会话在跑不影响删这个。
+                        disabled: Boolean(deleting),
+                        onClick: () => removeSession(row.id, row.title),
+                      },
+                      deleting === row.id ? '…' : '×',
+                    ),
+                  ),
+                )
+              : h('div', { className: 'c7n-cmp-empty' }, '还没有会话'),
+          ),
+        ),
+        // 右侧：头部信息条 + 对话流 + 输入区。
+        h(
+          'div',
+          { className: 'c7n-cmp-main' },
+          h(
+            'div',
+            { className: 'c7n-cmp-head' },
+            h(
+              'div',
+              { className: 'c7n-cmp-headline' },
+              h('div', { className: 'c7n-cmp-title', title: title || '新对话' }, title || '新对话'),
+              h(
+                'div',
+                { className: 'c7n-cmp-chips' },
+                h('span', { className: 'c7n-cmp-chip' }, '模型 ', h('b', null, model || '未选择')),
+                project ? h('span', { className: 'c7n-cmp-chip' }, '项目 ', h('b', null, project)) : null,
+                h('span', { className: 'c7n-cmp-chip' }, '工具 ', h('b', null, String(info?.toolCount ?? 0))),
+                binding?.issue?.num
+                  ? h(
+                      'span',
+                      { className: 'c7n-cmp-chip c7n-cmp-chip--accent', title: binding.issue.summary || binding.issue.num },
+                      '本单 ',
+                      h('b', null, binding.issue.num),
+                    )
+                  : null,
+                binding?.skill?.name ? h('span', { className: 'c7n-cmp-chip' }, '技能 ', h('b', null, binding.skill.name)) : null,
+                currentRunning ? h('span', { className: 'c7n-cmp-chip c7n-cmp-chip--accent' }, '后台运行中') : null,
+              ),
+            ),
+            h(
+              'div',
+              { className: 'c7n-cmp-actions' },
+              skills.length
+                ? h(
+                    'label',
+                    { className: 'c7n-cmp-skill', title: '平台技能；消息里 @技能名 也能直接用' },
+                    '技能',
+                    h(Select, {
+                      value: skillCode,
+                      onChange: pickSkill,
+                      placeholder: '不使用技能',
+                      options: skills.map((row) => ({ id: row.code, name: row.name })),
+                    }),
+                  )
+                : null,
+              h(Button, { small: true, accent: true, disabled: !sessionId || busy || currentRunning, onClick: renameSession }, '重命名'),
+              // 后台跑着（本地没有流）时也要能停，所以看 running 而不只是 busy。
+              busy || currentRunning ? h(Button, { small: true, danger: true, onClick: stop }, '停止') : null,
+              h(
+                Button,
+                {
+                  small: true,
+                  warn: true,
+                  // 运行中不让清空：先停再清容易被误会成「清掉正在跑的内容」。
+                  disabled: busy || currentRunning || !messages.length || !sessionId,
+                  onClick: clearSession,
+                },
+                '清空',
+              ),
+            ),
+          ),
+          !loggedIn
+            ? h('div', { className: 'c7n-banner c7n-banner--error' }, '还没登录猪齿鱼：先去「模型接入」登录并选好项目。')
+            : null,
+          needsRestart
+            ? h('div', { className: 'c7n-banner c7n-banner--error' }, 'AI 伙伴的宿主半区还没加载：界面已经是新版，但运行中的 DSH 还是旧插件，重启一次 DSH 就能用。')
+            : null,
+          localError ? h('div', { className: 'c7n-banner c7n-banner--error' }, localError) : null,
+          h(
+            'div',
+            { className: 'c7n-cmp-scroll', ref: scrollRef },
+            loadingSession
+              ? h('div', { className: 'c7n-empty' }, '会话加载中…')
+              : !messages.length
+              ? h(
+                  'div',
+                  { className: 'c7n-cmp-hero' },
+                  h('h3', null, '我是猪齿鱼 AI 伙伴'),
+                  h('p', null, '当前项目里的事直接问我，我会先去查猪齿鱼再回答，也能按你说的改单。带工作项编号问最准。'),
+                  h(
+                    'div',
+                    { className: 'c7n-cmp-grid' },
+                    h('div', { className: 'c7n-cmp-feat' }, h('strong', null, '查'),
+                      h('span', null, '我的任务、工作项详情、评论、工时、操作记录、字典')),
+                    h('div', { className: 'c7n-cmp-feat' }, h('strong', null, '看'),
+                      h('span', null, '工作项里的截图能直接读进来，例如「看看 jzjf-123 的截图」')),
+                    h('div', { className: 'c7n-cmp-feat' }, h('strong', null, '改'),
+                      h('span', null, '状态、经办人、评论、建单、预估工时，会直接写进平台')),
+                    h('div', { className: 'c7n-cmp-feat' }, h('strong', null, '交'),
+                      h('span', null, '测试用例能导出成真正的 .xlsx，气泡里点「下载」就拿走')),
+                    h('div', { className: 'c7n-cmp-feat' }, h('strong', null, '技能'),
+                      h('span', null, '右上角选一个平台技能，或在消息里 @项目经理 / @测试工程师')),
+                  ),
+                )
+              : messages.map((row) =>
+                  h(
+                    'div',
+                    {
+                      key: row.id,
+                      className: `c7n-cmp-turn${row.role === 'user' ? ' c7n-cmp-turn--user' : ''}`,
+                    },
+                    h(
+                      'div',
+                      { className: 'c7n-cmp-who' },
+                      row.role === 'assistant'
+                        ? h('span', { className: 'c7n-cmp-avatar' }, h(Mark, { size: 12, active: true }))
+                        : null,
+                      row.role === 'user' ? '我' : 'AI 伙伴',
+                    ),
+                    h(
+                      'div',
+                      { className: 'c7n-cmp-bubble' },
+                      row.role === 'assistant' && row.skillName
+                        ? h('div', { className: 'c7n-cmp-skilltag' }, `技能：${row.skillName}`)
+                        : null,
+                      row.role === 'assistant' && row.tools?.length
+                        ? h(
+                            'div',
+                            { className: 'c7n-cmp-tools' },
+                            row.tools.map((tool) =>
+                              h(
+                                'div',
+                                { key: tool.id, className: 'c7n-cmp-toolwrap' },
+                                h(
+                                  'div',
+                                  {
+                                    className: `c7n-cmp-tool${tool.ok === true ? ' c7n-cmp-tool--ok' : tool.ok === false ? ' c7n-cmp-tool--bad' : ''}`,
+                                  },
+                                  h('b', null, tool.label),
+                                  h('span', null, tool.summary || ''),
+                                  tool.file
+                                    ? h(
+                                        'a',
+                                        {
+                                          className: 'c7n-cfile',
+                                          href: new URL(`choerodon/companion/export/download?name=${encodeURIComponent(tool.file.name)}`, document.baseURI).href,
+                                          download: tool.file.label || tool.file.name,
+                                        },
+                                        `下载 ${tool.file.label || 'xlsx'}${tool.file.rows ? `（${tool.file.rows} 行）` : ''}`,
+                                      )
+                                    : null,
+                                ),
+                                tool.image?.attachmentId
+                                  ? h('img', {
+                                      className: 'c7n-cthumb',
+                                      alt: '截图',
+                                      src: new URL(`choerodon/companion/image?id=${encodeURIComponent(tool.image.attachmentId)}`, document.baseURI).href,
+                                    })
+                                  : null,
+                              ),
+                            ),
+                          )
+                        : null,
+                      row.role === 'assistant'
+                        ? (row.text
+                            ? h(AnswerText, { text: row.text })
+                            : row.streaming
+                              ? h('span', { className: 'c7n-cdots', style: { color: TOKEN.muted } }, '思考中')
+                              : null)
+                        : h('div', { style: { whiteSpace: 'pre-wrap' } }, row.text),
+                      row.role === 'assistant' && watchingRun && lastMessage && row.id === lastMessage.id
+                        ? h('div', { className: 'c7n-cgen' }, '正在生成…')
+                        : null,
+                    ),
+                  ),
+                ),
+            watchingRun && lastMessage?.role === 'user'
+              ? h(
+                  'div',
+                  { className: 'c7n-cmp-turn' },
+                  h('div', { className: 'c7n-cmp-who' },
+                    h('span', { className: 'c7n-cmp-avatar' }, h(Mark, { size: 12, active: true })),
+                    'AI 伙伴'),
+                  h('div', { className: 'c7n-cmp-bubble' },
+                    h('span', { className: 'c7n-cdots', style: { color: TOKEN.muted } }, '正在生成')),
+                )
+              : null,
+          ),
+          h(
+            'div',
+            { className: 'c7n-cmp-composer' },
+            h('textarea', {
+              value: draft,
+              placeholder: loggedIn ? '问点什么，或让我改一张单…（Enter 发送，Shift+Enter 换行）' : '先登录猪齿鱼',
+              disabled: !loggedIn || needsRestart,
+              onChange: (event) => setDraft(event.target.value),
+              onKeyDown: (event) => {
+                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent?.isComposing) {
+                  event.preventDefault()
+                  send(draft)
+                }
+              },
+            }),
+            h(
+              'div',
+              { className: 'c7n-cmp-foot' },
+              h(
+                'div',
+                { className: 'c7n-cmp-suggest' },
+                !messages.length
+                  ? quick.map((item) =>
+                      h('button', { key: item, type: 'button', disabled: busy || currentRunning || !loggedIn, onClick: () => send(item) }, item),
+                    )
+                  : null,
+              ),
+              h(
+                Button,
+                {
+                  small: true,
+                  primary: true,
+                  // 这一轮还在跑（本地流或后台跑）就不能再发：按钮显示「回答中…」。
+                  disabled: busy || currentRunning || !draft.trim() || !loggedIn || needsRestart,
+                  onClick: () => send(draft),
+                },
+                busy || currentRunning ? '回答中…' : '发送',
+              ),
+            ),
+          ),
+        ),
+      )
+    }
+
+    /**
+     * 界面依赖的宿主能力。宿主 view().host.features 少任何一项，说明进程里跑的还是旧 index.js：
+     * 这些页签/接口都会 404，与其让人一个个撞，不如在面板顶部直接说清楚要重启。
+     */
+    const HOST_FEATURES_NEEDED = ['attachment', 'test-env', 'companion', 'skills']
 
     function ChoerodonPanel() {
       const [tab, setTab] = useState('access')
@@ -4400,6 +5909,11 @@ window.__ModuleLoader__.load({
       const [ackBusy, setAckBusy] = useState(false)
       /** 从通知里点某条工作项后，交给看板去打开它的详情。 */
       const [pendingIssue, setPendingIssue] = useState(null)
+      /**
+       * 从工作项抽屉点「开会话」后，交给 AI 伙伴页签去建会话并发出第一句。
+       * 用一个一次性对象传递：处理完（或失败）就清掉。
+       */
+      const [companionKickoff, setCompanionKickoff] = useState(null)
       /**
        * 新任务弹窗：横幅只显示条数和前几条，完整列表在弹窗里滚。
        * 分了 100 条也不会把面板撑长。
@@ -4451,6 +5965,7 @@ window.__ModuleLoader__.load({
           ['access', '模型接入'],
           ['board', '任务看板'],
           ['env', '测试环境'],
+          ['companion', 'AI 伙伴'],
         ],
         [],
       )
@@ -4469,7 +5984,7 @@ window.__ModuleLoader__.load({
             { style: { minWidth: 0 } },
             h('h1', { className: 'c7n-page-title' }, '猪齿鱼'),
             h('p', { className: 'c7n-page-sub' },
-              '接入项目模型、按看板收任务；点开卡片能查操作记录、登工时、建分支开会话。'),
+              '接入项目模型、按看板收任务；「AI 伙伴」里能直接问项目、也能让它改单。'),
           ),
           h(
             'div',
@@ -4496,7 +6011,8 @@ window.__ModuleLoader__.load({
         ),
         error ? h('div', { className: 'c7n-banner c7n-banner--error' }, error) : null,
         // 宿主是旧进程时，新功能必然全挂；与其让人一条条撞 404，不如一次说清。
-        state && state.host && !(state.host.features ?? []).includes('attachment')
+        // 判据用「界面依赖的全部宿主能力」而不是某一个：重启后漏加载哪一批都能立刻看出来。
+        state && state.host && HOST_FEATURES_NEEDED.some((key) => !(state.host.features ?? []).includes(key))
           ? h(
               'div',
               { className: 'c7n-banner c7n-banner--error', style: { alignItems: 'flex-start' } },
@@ -4504,8 +6020,8 @@ window.__ModuleLoader__.load({
               h(
                 'span',
                 { style: { flex: 1, minWidth: 0 } },
-                `界面是新的，但运行中的 DSH 还加载着旧插件（宿主 ${state.host.version ?? '未知'}）。` +
-                  '登记工时、操作记录、新任务角标都要重启 DSH 才会工作。',
+                `界面是新的，但运行中的 DSH 还加载着旧插件（宿主 ${state.host.version ?? '未知'}，缺少 ${HOST_FEATURES_NEEDED.filter((key) => !(state.host.features ?? []).includes(key)).join('、')}）。` +
+                  '登记工时、操作记录、新任务角标、测试环境与 AI 伙伴都要重启 DSH 才会工作。',
               ),
               h(Button, { small: true, onClick: refresh }, '我再刷一下'),
             )
@@ -4530,12 +6046,29 @@ window.__ModuleLoader__.load({
           : null,
         h(
           'div',
-          { style: { flex: 1, minHeight: 0, overflowY: tab === 'board' ? 'hidden' : 'auto', display: 'flex', flexDirection: 'column', paddingBottom: 16 } },
+          { style: { flex: 1, minHeight: 0, overflowY: tab === 'board' || tab === 'companion' ? 'hidden' : 'auto', display: 'flex', flexDirection: 'column', paddingBottom: 16 } },
           tab === 'access'
             ? h(AccessTab, { state, refresh, setError, setNotice, busy, setBusy })
             : tab === 'env'
               ? h(EnvTab)
-              : h(BoardTab, { state, setError, setNotice, pendingIssue, onPendingHandled: () => setPendingIssue(null) }),
+              : tab === 'companion'
+              ? h(CompanionTab, {
+                  state,
+                  setError,
+                  kickoff: companionKickoff,
+                  onKickoffHandled: () => setCompanionKickoff(null),
+                })
+              : h(BoardTab, {
+                  state,
+                  setError,
+                  setNotice,
+                  pendingIssue,
+                  onPendingHandled: () => setPendingIssue(null),
+                  onStartCompanion: (payload) => {
+                    setCompanionKickoff(payload)
+                    setTab('companion')
+                  },
+                }),
         ),
         // 新任务弹窗：完整列表在这里滚，点一条就关弹窗、开详情。
         noticeOpen
