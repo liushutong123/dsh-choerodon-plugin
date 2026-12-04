@@ -10,7 +10,7 @@ import { createServer } from 'node:http'
 import { connect as netConnect } from 'node:net'
 import { createDecipheriv, createECDH, createHash, hkdfSync, randomBytes, randomUUID } from 'node:crypto'
 import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
-import { existsSync, openSync, closeSync, unlinkSync, statSync, appendFileSync, writeFileSync } from 'node:fs'
+import { existsSync, openSync, closeSync, unlinkSync, statSync, appendFileSync, writeFileSync, readdirSync, readFileSync } from 'node:fs'
 import { hostname, homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { execFile } from 'node:child_process'
@@ -71,15 +71,14 @@ const BOARD_LANE_ITEMS = 12
 const STATUS_TTL = 12 * 60 * 60 * 1000
 /** 新任务基线的取样口径版本；换口径就 +1，旧基线会被静默重建。 */
 const BASELINE_VERSION = 2
-/** 宿主半区能力版本：与 package.json 的 version 同步递增，界面拿它对账。 */
 /**
- * 给界面看的版本号。
+ * 宿主半区能力版本：与 package.json 的 version 同步递增，界面拿它对账。
  *
  * <p>package.json 的 version 必须是合法 semver（pnpm 与插件管理器都按 semver 解析），
- * 所以写 1.0.0；这里的展示名沿用发布口径的 1.0.0.RELEASE，两边不一致是有意的，
+ * 所以写 1.2.0；这里的展示名沿用发布口径的 1.2.0.RELEASE，两边不一致是有意的，
  * 不要「顺手对齐」成一个。</p>
  */
-const HOST_VERSION = '1.1.0.RELEASE'
+const HOST_VERSION = '1.2.0.RELEASE'
 
 function statusRank(status) {
   const index = STATUS_RANK.indexOf(status.name)
@@ -1927,10 +1926,19 @@ export class ChoerodonPlugin {
    * 存在——不然面板会给出一个「打开会话」按钮，点了跳进一个不存在的会话。核对分两路：
    * 内存里挂着（活会话）或持久化里还有（冷会话）才算数。两路都没有就当作没建过，
    * 顺手把这条绑定清掉，别让它一直指着一个死 id。</p>
+   *
+   * <p>固定分支模式多个工作项共用同一条分支，历史上 worktrees 里会留下别的
+   * 工作项串进来的记录（jzjf-129629 挂着 jzjf-129603 的会话）；取「最新一条属于
+   * 本工作项的记录」而不是「最新一条含本 issueId 的记录」防串号，见
+   * createIssueSession 里 sessionKeyOf 的修复（2026-12-03）。</p>
    */
   async boundSessionOf(issueId) {
     const hit = (this.state.worktrees ?? []).find(
-      (item) => String(item.issueId ?? '') === String(issueId) && item.sessionId,
+      (item) => String(item.issueId ?? '') === String(issueId) && item.sessionId
+        // 串号兜底：会话标题以「编号 概要」开头，编号与本记录的 issueNum 不一致，
+        // 说明是旧键时代（复用键不含工作项）留下的跨工作项引用，跳过它而不是跳进去。
+        && (!text(item.sessionTitle, 160) || !String(item.issueNum ?? '')
+          || text(item.sessionTitle, 160).startsWith(String(item.issueNum ?? ''))),
     )
     if (!hit) return null
     const sessionId = String(hit.sessionId)
@@ -3788,6 +3796,12 @@ export class ChoerodonPlugin {
       workspaceError: session.workspaceError ?? '',
       createdAt: Date.now(),
     }
+    // 串号清理：同 createWorktreeLocked 里的处理，摘掉其它工作项指向本会话的引用。
+    this.state.worktrees = (this.state.worktrees ?? [])
+      .map((item) => (item?.sessionId === session.sessionId && String(item.issueId ?? '') !== String(detail.detail.id ?? issueNum)
+        ? { ...item, sessionId: '', sessionTitle: '' }
+        : item))
+      .slice(0, 50)
     this.state.worktrees = [result, ...(this.state.worktrees ?? [])].slice(0, 50)
     await this.persist()
     return result
@@ -4147,6 +4161,16 @@ export class ChoerodonPlugin {
     result.workspaceError = session.workspaceError ?? ''
     result.promptOptions = session.promptOptions ?? null
 
+    // 串号清理：固定分支模式下 2026-12-03 之前的记账键是「仓库|分支」，同一条
+    // 固定分支（如 uat-24892）上后建的工作项会捡走先建工作项的会话，worktrees
+    // 里留下跨工作项的引用（jzjf-129629 挂着 jzjf-129603 的会话）。新会话落定后，
+    // 把其它工作项记录里指向本会话的串号引用摘掉——分支本身不动，只清账。
+    this.state.worktrees = (this.state.worktrees ?? [])
+      .map((item) => (item?.sessionId === liveSessionId && String(item.issueId ?? '') !== String(detail.detail.id ?? issueNum)
+        ? { ...item, sessionId: '', sessionTitle: '' }
+        : item))
+      .slice(0, 50)
+
     this.state.worktrees = [result, ...(this.state.worktrees ?? [])].slice(0, 50)
     await this.persist()
     return result
@@ -4206,9 +4230,24 @@ export class ChoerodonPlugin {
    * 在仓库目录建一个以工作项命名的会话：会话挂在仓库这个工作区下，
    * 工作目录指到该工作项的 worktree，标题改成「编号 + 概要」。
    */
+  /**
+   * 会话复用键：仓库 + 分支 + 工作项编号。
+   *
+   * <p>2026-12-03 之前只有 `仓库|分支`——固定分支模式（如 uat-24892）下多个工作项
+   * 共用同一条分支，后建的问题直接捡走先建问题的会话，点「打开会话」跳进别人
+   * 的对话（jzjf-129629 打开的是 jzjf-129603 的会话，state.json 时间线可证）。
+   * worktree 模式分支名自带编号不受影响，加 issueNum 只让固定分支模式各归各。</p>
+   *
+   * <p>键里保留分支：同一工作项在固定分支上就地开发是同一摊活，复用会话是对的；
+   * 存量键（没有 issueNum 后缀）不再命中，下一轮会话会新建并覆盖记账。</p>
+   */
+  sessionKeyOf(repoPath, branch, issueNum) {
+    return `${repoPath}|${branch ?? issueNum}|${issueNum}`
+  }
+
   async createIssueSession({ repoPath, worktreePath, issueNum, summary, brief, kickoff, branch, agentPreset, promptOptions }) {
     this.state.issueSessions ??= {}
-    const key = `${repoPath}|${branch ?? issueNum}`
+    const key = this.sessionKeyOf(repoPath, branch, issueNum)
     const known = this.state.issueSessions[key]
     // 统一成平台原生路径：会话头里的 cwd 要和侧栏工作区的 path 是同一个拼写。
     const repoDir = resolve(String(repoPath))
@@ -5081,6 +5120,9 @@ async function dispatch(plugin, req, res) {
       Connection: 'keep-alive',
       'X-Accel-Buffering': 'no',
     })
+    // 立刻把响应头推给浏览器，并关掉 Nagle，避免小块 SSE 被攒住、看起来「没有流式」。
+    res.flushHeaders?.()
+    if (res.socket && typeof res.socket.setNoDelay === 'function') res.socket.setNoDelay(true)
     let session = null
     try {
       session = await plugin.createCompanionSession({
@@ -5133,18 +5175,21 @@ async function dispatch(plugin, req, res) {
   }
   if (method === 'GET' && path === '/companion/export/download') {
     const name = text(url.searchParams.get('name'), 200)
-    if (!name.includes('.xlsx') || name.includes('..') || /[\\/]/.test(name)) {
+    const ref = text(url.searchParams.get('ref'), 64)
+    const produced = ref ? resolveProducedFile(ref) : null
+    const fileName = produced?.name || name
+    if (!produced && (!name.includes('.xlsx') || name.includes('..') || /[\\/]/.test(name))) {
       return replyJson(res, 400, { message: '文件名不合法' })
     }
     let data
     try {
-      data = await readFile(join(companionExportDir(), name))
+      data = await readFile(produced ? produced.path : join(companionExportDir(), name))
     } catch {
       return replyJson(res, 404, { message: '文件不存在' })
     }
     res.writeHead(200, {
       'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name)}`,
+      'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(fileName)}`,
       'Content-Length': data.length,
       'Cache-Control': 'no-store',
     })
@@ -5156,10 +5201,12 @@ async function dispatch(plugin, req, res) {
     const reveal = path.endsWith('/reveal')
     const body = await readBody(req)
     const name = text(body?.name, 200)
-    if (!/^[^\\/:*?"<>|\r\n]{1,160}\.xlsx$/i.test(name)) {
+    const ref = text(body?.ref, 64)
+    const produced = ref ? resolveProducedFile(ref) : null
+    if (!produced && !/^[^\\/:*?"<>|\r\n]{1,160}\.xlsx$/i.test(name)) {
       return replyJson(res, 400, { message: '文件名不合法' })
     }
-    const full = join(companionExportDir(), name)
+    const full = produced?.path || join(companionExportDir(), name)
     if (!existsSync(full)) return replyJson(res, 404, { message: '文件不在了，重新导出一份' })
     let via = ''
     try {
@@ -5193,6 +5240,9 @@ async function dispatch(plugin, req, res) {
       Connection: 'keep-alive',
       'X-Accel-Buffering': 'no',
     })
+    // 立刻把响应头推给浏览器，并关掉 Nagle，避免小块 SSE 被攒住、看起来「没有流式」。
+    res.flushHeaders?.()
+    if (res.socket && typeof res.socket.setNoDelay === 'function') res.socket.setNoDelay(true)
     try {
       await plugin.companionChat({
         sessionId: body?.sessionId,
@@ -5533,6 +5583,8 @@ function sseWrite(res, payload) {
   }
   try {
     res.write(`data: ${JSON.stringify(payload)}\n\n`)
+    // 有些运行时（Electron/代理）会把小块写攒着，显式 flush 一下，保证边生成边到。
+    if (typeof res.flush === 'function') res.flush()
   } catch {}
 }
 
@@ -5644,6 +5696,9 @@ ChoerodonPlugin.prototype.companionSystemPrompt = function companionSystemPrompt
     '4. 用户给的是工作项编号（如 PROJ-123）就直接用；没给就先 choerodon_board 或 choerodon_search 找，别猜编号。',
     '5. 工具报错要如实说明原因，不要假装成功，也不要换参数重复同一个失败调用。',
     '6. 删除工作项、建 Git 分支这类动作不归你做：告诉用户在面板对应位置自己操作。',
+    '7. 用户从工作项一键开工时，要求已经说清；按技能一路做完再回答，不要中途反问「要不要生成 Excel」。',
+    '8. 用 choerodon_export_excel 生成文件后，回答里必须写明「已生成 Excel：<文件名>」，并说明可在气泡里点下载卡片；',
+    '   用户追问时先看历史里有没有「已生成文件」，不要声称上一轮没生成。',
   ].join('\n')
 }
 
@@ -5725,12 +5780,12 @@ ChoerodonPlugin.prototype.skillCatalog = async function skillCatalog({ force = f
  * 读一个技能的 SKILL.md 正文（列表接口不返回正文，详情才有）。
  * @param {string} skillId - 技能 id。
  */
-ChoerodonPlugin.prototype.skillDetail = async function skillDetail(skillId) {
+ChoerodonPlugin.prototype.skillDetail = async function skillDetail(skillId, { force = false } = {}) {
   const id = text(skillId, 64)
   if (!/^\d{6,}$/.test(id)) throw new Error('技能 id 不合法')
   this.skillDetailCache ??= new Map()
   const cached = this.skillDetailCache.get(id)
-  if (cached && Date.now() - cached.at < SKILL_TTL) return cached.value
+  if (!force && cached && Date.now() - cached.at < SKILL_TTL) return cached.value
   const tenantId = this.state.tenantId
   const projectId = this.state.projectId
   if (!tenantId || !projectId) throw new Error('请先选择组织与项目')
@@ -5744,11 +5799,341 @@ ChoerodonPlugin.prototype.skillDetail = async function skillDetail(skillId) {
     name: text(payload?.skillName, 120),
     description: text(payload?.description, 600),
     version: String(payload?.currentVersionNum ?? ''),
+    updatedAt: text(payload?.lastUpdateDate, 40),
     markdown: String(payload?.skillMdContent ?? ''),
   }
   this.skillDetailCache.set(id, { at: Date.now(), value })
   return value
 }
+
+/** 当前生效版本的包信息（含私有 OBS 地址）；没有包地址时返回空。 */
+ChoerodonPlugin.prototype.skillPackage = async function skillPackage(skillId) {
+  const id = text(skillId, 64)
+  if (!/^\d{6,}$/.test(id)) throw new Error('技能 id 不合法')
+  const tenantId = this.state.tenantId
+  const projectId = this.state.projectId
+  if (!tenantId || !projectId) throw new Error('请先选择组织与项目')
+  const versions = await this.requestJson(
+    `/cagent/v1/organizations/${encodeURIComponent(tenantId)}/projects/${encodeURIComponent(projectId)}/skills/${encodeURIComponent(id)}/versions`,
+    { tenantId },
+  )
+  const list = Array.isArray(versions) ? versions : []
+  const current = list.find((row) => Number(row?.currentFlag) === 1 && row?.versionStatus === 'PUBLISHED')
+    ?? list.find((row) => row?.versionStatus === 'PUBLISHED')
+    ?? list[0]
+  if (!current) throw new Error('这个技能还没有任何版本')
+  return {
+    version: String(current.versionNum ?? ''),
+    status: String(current.versionStatus ?? ''),
+    fileUrl: String(current.fileUrl ?? ''),
+    sha: String(current.packageSha256 ?? ''),
+  }
+}
+
+/** 技能包缓存目录：按 技能 id + 版本 + 包哈希，版本一变就换目录。 */
+function skillCacheRoot() {
+  return join(dataDir(), 'skill-cache')
+}
+
+/** 有 c7n 就用它取私有文件；没有就返回空串，让上层给出可读的提示。 */
+async function findC7n() {
+  const candidates = [process.env.DSH_C7N_CLI, process.env.C7N_CLI, 'c7n'].filter(Boolean)
+  for (const bin of candidates) {
+    try {
+      await runCommand(bin, ['version'], 6000)
+      return bin
+    } catch (error) {
+      if (error?.code === 'ENOENT') continue
+      // 命令存在但退出码非零（比如没登录）：仍然算找到，让真正的错误冒上来。
+      return bin
+    }
+  }
+  return ''
+}
+
+/** 解压 zip：优先用系统 tar（Windows 10+ 自带 bsdtar），失败退回 PowerShell。 */
+async function extractZip(zipPath, targetDir) {
+  try {
+    await runCommand('tar', ['-xf', zipPath, '-C', targetDir], 30000)
+    return 'tar'
+  } catch {
+    await runCommand('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-Command',
+      `Expand-Archive -LiteralPath '${zipPath.replace(/'/g, "''")}' -DestinationPath '${targetDir.replace(/'/g, "''")}' -Force`,
+    ], 60000)
+    return 'powershell'
+  }
+}
+
+/** 递归列出目录下的文件（相对路径），跳过 __MACOSX / __pycache__ / 点文件。 */
+function walkFiles(root, prefix = '', depth = 0) {
+  if (depth > 6) return []
+  const out = []
+  let entries = []
+  try {
+    entries = readdirSync(join(root, prefix), { withFileTypes: true })
+  } catch {
+    return out
+  }
+  for (const entry of entries) {
+    const relative = prefix ? `${prefix}/${entry.name}` : entry.name
+    if (entry.name === '__MACOSX' || entry.name === '__pycache__' || entry.name.startsWith('.')) continue
+    if (entry.isDirectory()) out.push(...walkFiles(root, relative, depth + 1))
+    else out.push(relative)
+  }
+  return out
+}
+
+const SKILL_FILE_TEXT = new Set(['.md', '.csv', '.py', '.json', '.txt', '.yml', '.yaml', '.toml', '.sql', '.sh', '.ps1'])
+const SKILL_FILE_MAX = 200 * 1024
+
+/** 包通常带一层顶层目录（如 c7n-test-engineer/），找到真正含 SKILL.md 的根。 */
+function skillPackageRoot(dir) {
+  try {
+    const entries = readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== '__MACOSX')
+    if (entries.length === 1) {
+      const candidate = join(dir, entries[0].name)
+      if (existsSync(join(candidate, 'SKILL.md'))) return candidate
+    }
+  } catch {}
+  return dir
+}
+
+/** 取技能包里的文件内容或文件清单；没有 path 时只列清单。 */
+/** 解析技能包：找技能、取版本、下载并解压（带缓存），返回包根目录。 */
+ChoerodonPlugin.prototype.skillPackageDir = async function skillPackageDir({ code, force = false } = {}) {
+  const wantedCode = text(code, 120)
+  if (!wantedCode) throw new Error('要给技能 code')
+  const catalog = await this.skillCatalog({ force: true })
+  const picked = catalog.find((row) => row.code === wantedCode || row.id === wantedCode)
+  if (!picked) throw new Error(`没有这个技能：${wantedCode}`)
+  const meta = await this.skillPackage(picked.id)
+  if (!meta.fileUrl) throw new Error('这个技能的当前版本没有包地址（平台上可能只发布了正文）')
+  if (!meta.fileUrl.toLowerCase().endsWith('.zip')) throw new Error('技能包不是 zip，暂不支持')
+
+  const dir = join(skillCacheRoot(), `${picked.id}-v${meta.version || '0'}-${(meta.sha || 'nopkg').slice(0, 10)}`)
+  const marker = join(dir, '.ready')
+  if (force || !existsSync(marker)) {
+    const c7n = await findC7n()
+    if (!c7n) throw new Error('本机没找到 c7n 命令，取不了私有技能包。安装并 c7n login 后再试（或设 DSH_C7N_CLI 指向可执行文件）。')
+    await mkdir(dir, { recursive: true })
+    const zipPath = join(dir, 'package.zip')
+    try {
+      await runCommand(c7n, ['file', 'download', meta.fileUrl, '--bucket', 'private', '-o', zipPath, '--force'], 120000)
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      throw new Error(`技能包下载失败（v${meta.version}）：${reason}`)
+    }
+    if (!existsSync(zipPath)) throw new Error('c7n 没有产出技能包文件')
+    await extractZip(zipPath, dir)
+    await writeFile(marker, JSON.stringify({ version: meta.version, at: Date.now() }), { mode: 0o600 })
+  }
+
+  const root = skillPackageRoot(dir)
+  return { picked, meta, dir, root }
+}
+
+ChoerodonPlugin.prototype.skillFile = async function skillFile({ code, path: wanted, force = false } = {}) {
+  const { picked, meta, root } = await this.skillPackageDir({ code, force })
+  const files = walkFiles(root).filter((file) => !file.endsWith('package.zip') && !file.endsWith('.ready'))
+  if (!wanted) {
+    return { skill: picked.name, code: picked.code, version: meta.version, cached: true, files }
+  }
+  const relative = String(wanted).replace(/\\/g, '/').replace(/^\/+/, '')
+  if (!relative || relative.includes('..')) throw new Error('路径不合法')
+  const full = join(root, relative)
+  if (!full.startsWith(root)) throw new Error('路径不合法')
+  if (!existsSync(full)) {
+    const near = files.filter((file) => file.toLowerCase().includes(relative.toLowerCase())).slice(0, 10)
+    throw new Error(`技能包里没有 ${relative}${near.length ? `；相近的有：${near.join('、')}` : ''}`)
+  }
+  const stats = statSync(full)
+  if (!stats.isFile()) throw new Error('这个路径不是文件')
+  if (stats.size > SKILL_FILE_MAX) throw new Error(`文件太大（${Math.round(stats.size / 1024)}KB，上限 200KB）`)
+  const extension = relative.slice(relative.lastIndexOf('.')).toLowerCase()
+  if (!SKILL_FILE_TEXT.has(extension)) throw new Error(`只支持读文本类文件（${[...SKILL_FILE_TEXT].join(' ')}）`)
+  const content = await readFile(full, 'utf8')
+  return { skill: picked.name, code: picked.code, version: meta.version, path: relative, size: stats.size, content }
+}
+
+/** 插件自己的小配置（目前只记「上次产出目录」）。 */
+function settingsPath() {
+  return join(dataDir(), 'settings.json')
+}
+
+function readSettings() {
+  try {
+    return JSON.parse(readFileSync(settingsPath(), 'utf8')) ?? {}
+  } catch {
+    return {}
+  }
+}
+
+function rememberOutputDir(dir) {
+  try {
+    const current = readSettings()
+    writeFileSync(settingsPath(), JSON.stringify({ ...current, lastCwd: dir }, null, 2), { mode: 0o600 })
+  } catch {}
+}
+
+/** 技能脚本产出的文件登记表：面板用 ref 指向用户指定的那份文件，不再复制到 exports。 */
+let producedIndexCache = null
+
+function producedIndexPath() {
+  return join(dataDir(), 'produced-files.json')
+}
+
+function loadProducedIndex() {
+  if (producedIndexCache) return producedIndexCache
+  try {
+    producedIndexCache = JSON.parse(readFileSync(producedIndexPath(), 'utf8')) ?? {}
+  } catch {
+    producedIndexCache = {}
+  }
+  return producedIndexCache
+}
+
+function saveProducedIndex() {
+  try {
+    writeFileSync(producedIndexPath(), JSON.stringify(producedIndexCache ?? {}), { mode: 0o600 })
+  } catch {}
+}
+
+function registerProducedFile(target, name) {
+  const index = loadProducedIndex()
+  // 顺手清掉已经不在的登记，别让索引无限长。
+  for (const [key, value] of Object.entries(index)) {
+    if (!value || !existsSync(String(value.path ?? ''))) delete index[key]
+  }
+  // 同一个路径重复跑脚本时复用同一个 ref：界面按路径去重，不会变成两张卡片。
+  for (const [key, value] of Object.entries(index)) {
+    if (String(value?.path ?? '') === target) return key
+  }
+  const ref = randomUUID().replace(/-/g, '').slice(0, 16)
+  index[ref] = { path: target, name: name || basename(target), at: Date.now() }
+  saveProducedIndex()
+  return ref
+}
+
+function resolveProducedFile(ref) {
+  const key = text(ref, 64)
+  if (!key) return null
+  const entry = loadProducedIndex()[key]
+  if (!entry || !existsSync(String(entry.path ?? ''))) return null
+  return { ref: key, path: String(entry.path), name: text(entry.name, 200) || basename(String(entry.path)) }
+}
+
+/** 给导出的产物挑一个不重名的文件名。 */
+function uniqueExportName(base) {
+  const dir = companionExportDir()
+  const stem = String(base || '测试用例.xlsx').replace(/\.xlsx$/i, '')
+  let name = `${stem}.xlsx`
+  for (let attempt = 2; existsSync(join(dir, name)); attempt += 1) {
+    name = `${stem}(${attempt}).xlsx`
+    if (attempt > 99) throw new Error('同名文件太多了，换个文件名再导出')
+  }
+  return name
+}
+
+/**
+ * 执行技能包 scripts/ 下的脚本（uv run），默认开启，DSH_SKILL_EXEC=off 可关。
+ * 产出文件会复制进 exports/，面板里直接出下载卡片。
+ */
+ChoerodonPlugin.prototype.skillRun = async function skillRun({ code, script, args, cwd, timeout, inputFiles } = {}) {
+  if (!skillExecEnabled()) throw new Error('技能脚本执行已关闭（环境变量 DSH_SKILL_EXEC=off）')
+  const scriptPath = String(script ?? '').replace(/\\/g, '/').replace(/^\/+/, '')
+  if (!/^scripts\/[A-Za-z0-9_\-./]+\.py$/.test(scriptPath) || scriptPath.includes('..')) {
+    throw new Error('只允许执行技能包 scripts/ 下的 .py 脚本')
+  }
+  const argList = Array.isArray(args) ? args.map((value) => String(value)) : []
+  if (argList.length > 40) throw new Error('参数太多（上限 40 个）')
+  // cwd 优先用显式传入（用户指定目录）；没传就沿用上次用过的；都没有才落到插件工作区。
+  const explicitCwd = String(cwd ?? '').trim()
+  const remembered = String(readSettings().lastCwd ?? '').trim()
+  const workDir = explicitCwd || (remembered && existsSync(remembered) ? remembered : join(dataDir(), 'workspace'))
+  if (explicitCwd) rememberOutputDir(explicitCwd)
+  // 工作目录可能还不存在（比如刚指定的产出目录）：建出来再跑。
+  if (!existsSync(workDir)) await mkdir(workDir, { recursive: true })
+  const limit = Math.min(300000, Math.max(5000, Number(timeout) || 120000))
+
+  // 先把 AI 写好的文件落盘（例如技能要求的 13 列 CSV），再执行脚本。
+  const written = []
+  if (Array.isArray(inputFiles) && inputFiles.length) {
+    if (inputFiles.length > 20) throw new Error('inputFiles 太多（上限 20 个）')
+    for (const entry of inputFiles) {
+      const relative = String(entry?.path ?? '').replace(/\\/g, '/').replace(/^\/+/, '')
+      if (!relative || relative.includes('..') || /^[A-Za-z]:/.test(relative)) throw new Error(`inputFiles 路径不合法：${relative || '(空)'}`)
+      const target = join(workDir, relative)
+      if (!target.startsWith(workDir)) throw new Error(`inputFiles 路径越界：${relative}`)
+      await mkdir(dirname(target), { recursive: true })
+      await writeFile(target, String(entry?.content ?? ''), { encoding: 'utf8' })
+      written.push(relative)
+    }
+  }
+
+  const { picked, meta, root } = await this.skillPackageDir({ code })
+  const scriptAbs = join(root, scriptPath)
+  if (!existsSync(scriptAbs)) throw new Error(`技能包里没有 ${scriptPath}`)
+  const uv = await findUv()
+  if (!uv) throw new Error('本机没找到 uv。安装 uv（或用 DSH_UV 指定路径）后再试。')
+
+  const startedAt = Date.now()
+  const result = await runCommandFull(uv, ['run', scriptAbs, ...argList], { cwd: workDir, timeout: limit })
+  const duration = Date.now() - startedAt
+  const stdout = result.stdout.slice(0, 12000)
+  const stderr = result.stderr.slice(0, 12000)
+
+  // 脚本会打印 JSON 摘要，里面带 output_xlsx / case_count；产物复制进 exports 供面板下载。
+  let outputPath = ''
+  const xlsxMatch = /"output_xlsx"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(result.stdout)
+  if (xlsxMatch) {
+    try {
+      outputPath = JSON.parse(`"${xlsxMatch[1]}"`)
+    } catch {
+      outputPath = xlsxMatch[1]
+    }
+  }
+  const rowsMatch = /"case_count"\s*:\s*(\d+)/.exec(result.stdout)
+  const rows = rowsMatch ? Number(rowsMatch[1]) : 0
+
+  let fileInfo = null
+  if (outputPath) {
+    const source = resolve(workDir, outputPath)
+    if (existsSync(source)) {
+      // 不复制：面板卡片直接指向用户指定的那份文件（过去复制到 exports 会造成两份）。
+      const name = basename(source)
+      const ref = registerProducedFile(source, name)
+      fileInfo = { ref, name, label: name, rows, columns: 0, source }
+    }
+  }
+
+  appendSkillExecLog({
+    code: picked.code,
+    version: meta.version,
+    script: scriptPath,
+    args: argList.map((value) => value.slice(0, 300)),
+    cwd: workDir,
+    exitCode: result.code,
+    durationMs: duration,
+    output: outputPath || '',
+  })
+
+  return {
+    ok: result.code === 0,
+    exitCode: result.code,
+    skill: picked.name,
+    code: picked.code,
+    version: meta.version,
+    script: scriptPath,
+    cwd: workDir,
+    durationMs: duration,
+    ...(written.length ? { inputFiles: written } : {}),
+    ...(fileInfo ? { file: fileInfo, name: fileInfo.name, label: fileInfo.label, rows: fileInfo.rows, columns: 0 } : {}),
+    stdout,
+    stderr: stderr || result.message,
+  }
+}
+
 
 /** 把技能正文拼成系统提示的一节：去 frontmatter、带上「c7n 命令怎么落地」的对照表。 */
 ChoerodonPlugin.prototype.companionSkillPrompt = function companionSkillPrompt(skill) {
@@ -5757,8 +6142,18 @@ ChoerodonPlugin.prototype.companionSkillPrompt = function companionSkillPrompt(s
     .replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '')
     .trim() || String(skill?.description ?? '').trim()
   return [
-    `## 当前启用的技能：${skill?.name || skill?.code || '未命名技能'}${skill?.code ? `（${skill.code}）` : ''}`,
+    `## 当前启用的技能：${skill?.name || skill?.code || '未命名技能'}${skill?.code ? `（${skill.code}）` : ''}` +
+      (skill?.version ? ` — 平台版本 v${skill.version}${skill?.updatedAt ? `，更新于 ${skill.updatedAt}` : ''}` : ''),
     '下面这段是平台里这个技能的完整说明。按它的步骤、顺序与检查点执行；它要求先交人审阅/确认的步骤必须照做，不许跳过。',
+    '技能的 scripts/ 与 references/ 文件内容默认不在正文里。需要核对脚本是否真的按正文改了（例如 13 列），',
+    '用 read_skill_file 读（先不传 path 列清单）；正文与脚本不一致时要直接指出，不要假设脚本已同步。',
+    '技能要求用脚本生成 Excel（如 scripts/generate_testcase_assets.py）时，用 run_skill_script 真的执行它，',
+    '不要用 choerodon_export_excel 手工拼一份来冒充；脚本失败就把 exitCode 与 stderr 报给用户。',
+    '脚本需要 CSV 文件时，把 CSV 全文放进 run_skill_script 的 inputFiles（path + content），不要要求用户手工建文件。',
+    '用户指定过产出目录（例如 E:\\Hand\\AI-Work-DS\\Choerodon）时，run_skill_script 必须把 cwd 传成那个目录；',
+    '不要省略 cwd 让它落到默认目录，也不要事后让用户自己搬文件。',
+    'run_skill_script 已经成功产出文件后，不要对同一份输出再跑一遍脚本；要覆盖就带 --overwrite 跑同一条命令，',
+    '否则会话里会出现两份一样的文件卡片。',
     '',
     body.slice(0, SKILL_PROMPT_LIMIT),
     '',
@@ -5834,19 +6229,75 @@ function loadElectronShell() {
 }
 
 /** 跑一个命令并等它结束（带超时），用于「试一下到底有没有弹窗口」。 */
-function runCommand(command, args, timeout = 6000) {
-  return new Promise((resolve, reject) => {
-    execFile(command, args, { windowsHide: true, timeout }, (error, stdout) => {
-      if (error) reject(error)
-      else resolve(String(stdout ?? ''))
+/** 跑命令并拿完整结果（退出码、stdout、stderr），用于执行技能脚本。 */
+function runCommandFull(command, args, { cwd, timeout = 120000, env } = {}) {
+  return new Promise((resolvePromise) => {
+    execFile(command, args, { cwd, timeout, env: env ?? process.env, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (error, stdout, stderr) => {
+      resolvePromise({
+        code: error ? (typeof error.code === 'number' ? error.code : -1) : 0,
+        spawnError: error && typeof error.code === 'string' ? error.code : '',
+        stdout: String(stdout ?? ''),
+        stderr: String(stderr ?? ''),
+        message: error ? String(error.message ?? '') : '',
+      })
     })
   })
 }
 
+/** 跑命令，非零退出就抛错（老的调用方都这么用）。 */
+async function runCommand(command, args, timeout = 6000) {
+  const result = await runCommandFull(command, args, { timeout })
+  if (result.code !== 0) {
+    const error = new Error(result.message || result.stderr || `命令失败：${command}`)
+    error.code = result.spawnError || result.code
+    throw error
+  }
+  return result.stdout
+}
+
+/** 找 uv：环境变量优先，其次 PATH，再退回常见安装位置。 */
+async function findUv() {
+  const candidates = [
+    process.env.DSH_UV,
+    'uv',
+    join(homedir(), '.local', 'bin', process.platform === 'win32' ? 'uv.exe' : 'uv'),
+    join(homedir(), '.cargo', 'bin', process.platform === 'win32' ? 'uv.exe' : 'uv'),
+  ].filter(Boolean)
+  for (const candidate of candidates) {
+    try {
+      const result = await runCommandFull(candidate, ['--version'], { timeout: 8000 })
+      if (result.code === 0) return candidate
+    } catch {}
+  }
+  return ''
+}
+
+/** 技能脚本执行日志：默认开启，设 DSH_SKILL_EXEC=off 可关掉。 */
+function skillExecEnabled() {
+  return String(process.env.DSH_SKILL_EXEC ?? '').toLowerCase() !== 'off'
+}
+
+function appendSkillExecLog(entry) {
+  try {
+    const file = join(dataDir(), 'skill-exec.log')
+    if (existsSync(file) && statSync(file).size > 256 * 1024) writeFileSync(file, '')
+    appendFileSync(file, `${new Date().toISOString()} ${JSON.stringify(entry)}\n`)
+  } catch {}
+}
+
 /** 数一下**可见**的资源管理器窗口（隐藏窗口不算，之前就是被 windowsHide 建成了隐藏窗口）。数不到返回 -1。 */
-async function countExportWindows() {
+/** PowerShell 单引号字符串转义。 */
+function psQuote(value) {
+  return `'${String(value ?? '').replace(/'/g, "''")}'`
+}
+
+/** 数一下**指定目录**的可见资源管理器窗口；数不到返回 -1。 */
+async function countWindowsAt(folder) {
   if (process.platform !== 'win32') return -1
-  const script = "(New-Object -ComObject Shell.Application).Windows() | Where-Object { $_.LocationURL -like '*choerodon-harness*' -and $_.Visible } | Measure-Object | Select-Object -ExpandProperty Count"
+  // Shell 窗口的 .Path 是「进程当前目录」；LocationURL 对中文又可能是未编码的。
+  // 只有 Document.Folder.Self.Path 是真正的文件夹路径，直接比它。
+  const script = `$f=${psQuote(folder)}; $n=0; ` +
+    'foreach($w in @((New-Object -ComObject Shell.Application).Windows())){ try { if($w.Document.Folder.Self.Path -eq $f -and $w.Visible){ $n++ } } catch {} }; $n'
   try {
     const output = await runCommand('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], 8000)
     const count = Number.parseInt(output.trim(), 10)
@@ -5856,13 +6307,11 @@ async function countExportWindows() {
   }
 }
 
-/**
- * 把已经创建但隐藏着的资源管理器窗口设成可见。
- * `windowsHide` 会让 Explorer 用 SW_HIDE 建窗口：进程、窗口句柄都在，用户就是看不到。
- */
-async function showExportWindows() {
+/** 把已经创建但隐藏着的、指向指定目录的资源管理器窗口设成可见。 */
+async function showWindowsAt(folder) {
   if (process.platform !== 'win32') return 0
-  const script = "$s=New-Object -ComObject Shell.Application; $n=0; foreach($w in @($s.Windows())){ try { if($w.LocationURL -like '*choerodon-harness*'){ $w.Visible=$true; $n++ } } catch {} }; $n"
+  const script = `$f=${psQuote(folder)}; $n=0; ` +
+    'foreach($w in @((New-Object -ComObject Shell.Application).Windows())){ try { if($w.Document.Folder.Self.Path -eq $f){ $w.Visible=$true; $n++ } } catch {} }; $n'
   try {
     const output = await runCommand('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], 8000)
     return Number.parseInt(output.trim(), 10) || 0
@@ -5915,10 +6364,12 @@ async function openWithShell(target, reveal = false, log = () => {}) {
       ]
 
   // 打开文件是交给 Excel/WPS 的，不会新增资源管理器窗口；只有「打开文件夹」才用窗口数验证。
+  // 验证只看「目标目录」的窗口：产物可能在任意路径，不能按固定目录名过滤。
+  const folder = dirname(target)
   const verify = reveal
-  const before = verify ? await countExportWindows() : -1
-  log({ stage: 'before', before, hiddenShown: reveal ? await showExportWindows() : 0 })
-  if (verify && before >= 0 && (await countExportWindows()) > before) {
+  const before = verify ? await countWindowsAt(folder) : -1
+  log({ stage: 'before', before, folder, hiddenShown: reveal ? await showWindowsAt(folder) : 0 })
+  if (verify && before >= 0 && (await countWindowsAt(folder)) > before) {
     // 之前留下的隐藏窗口被我们显示出来了，也算成功。
     log({ method: 'unhide' })
     return 'unhide'
@@ -5935,8 +6386,8 @@ async function openWithShell(target, reveal = false, log = () => {}) {
     if (verify && before >= 0) {
       // 给窗口一点时间出现；即使被建成了隐藏窗口，也顺手把它显示出来，然后按「可见窗口数」判断。
       await new Promise((resolve) => setTimeout(resolve, 1200))
-      await showExportWindows()
-      const after = await countExportWindows()
+      await showWindowsAt(folder)
+      const after = await countWindowsAt(folder)
       log({ method: name, before, after })
       if (after > before) return name
       failures.push(`${name}: 没有出现窗口`)
@@ -6110,27 +6561,52 @@ function xmlEscape(value) {
  * 用「inlineStr」写单元格：不需要 sharedStrings，包更小也更好排错。
  * 表头行加粗、冻结首行，列宽按内容粗估，打开就能看。
  */
+/** 估算显示宽度：CJK/全角算 2 个字符，其余算 1（用来算列宽和折行数）。 */
+function displayWidth(value) {
+  let total = 0
+  for (const ch of String(value ?? '')) {
+    const code = ch.codePointAt(0)
+    const wide = (code >= 0x1100 && code <= 0x115f) || (code >= 0x2e80 && code <= 0xa4cf) || (code >= 0xac00 && code <= 0xd7a3) || (code >= 0xf900 && code <= 0xfaff) || (code >= 0xfe30 && code <= 0xfe6f) || (code >= 0xff00 && code <= 0xff60) || (code >= 0xffe0 && code <= 0xffe6)
+    total += wide ? 2 : 1
+  }
+  return total
+}
+
 function buildXlsx(rows, sheetName = '测试用例') {
   const safeSheet = String(sheetName || '测试用例').replace(/[\\/*?:[\]]/g, ' ').slice(0, 31) || '测试用例'
   const width = Math.max(...rows.map((cells) => cells.length), 1)
 
+  // 列宽按内容长度估（中文按 2 个字符宽），留出换行后又不至于宽到看不见。
+  const columnWidths = Array.from({ length: width }, (_unused, index) => {
+    const widest = rows.reduce((max, cells) => Math.max(max, String(cells[index] ?? '').split('\n').reduce((lineMax, line) => Math.max(lineMax, displayWidth(line)), 0)), 0)
+    return Math.min(56, Math.max(12, Math.round(widest * 1.15 + 4)))
+  })
+
+  /** 估算一行需要几行文字：显式换行 + 超宽折行。 */
+  const wrappedLines = (value, chars) => {
+    const limit = Math.max(4, chars - 2)
+    return String(value ?? '').split('\n').reduce((sum, line) => sum + Math.max(1, Math.ceil(displayWidth(line) / limit)), 0)
+  }
+
   const sheetRows = rows.map((cells, rowIndex) => {
-    const height = rowIndex === 0 ? ' ht="20" customHeight="1"' : ''
+    const isHeader = rowIndex === 0
+    const lines = isHeader
+      ? 1
+      : cells.reduce((max, cell, columnIndex) => Math.max(max, wrappedLines(cell, columnWidths[columnIndex] ?? 20)), 1)
+    const height = Math.min(409, Math.max(isHeader ? 24 : 18, lines * 15 + (isHeader ? 8 : 4)))
     const xmlCells = cells.map((cell, columnIndex) => {
       const ref = `${columnLetters(columnIndex)}${rowIndex + 1}`
       const value = String(cell ?? '')
-      if (value === '') return `<c r="${ref}"/>`
-      const style = rowIndex === 0 ? ' s="1"' : ''
+      const style = isHeader ? ' s="1"' : ' s="2"'
+      if (value === '') return `<c r="${ref}"${style}/>`
       return `<c r="${ref}" t="inlineStr"${style}><is><t xml:space="preserve">${xmlEscape(value)}</t></is></c>`
     }).join('')
-    return `<row r="${rowIndex + 1}"${height}>${xmlCells}</row>`
+    return `<row r="${rowIndex + 1}" ht="${height}" customHeight="1">${xmlCells}</row>`
   }).join('')
 
-  const cols = Array.from({ length: width }, (_unused, index) => {
-    const widest = rows.reduce((max, cells) => Math.max(max, String(cells[index] ?? '').length), 0)
-    const columnWidth = Math.min(60, Math.max(10, Math.round(widest * 1.6 + 4)))
-    return `<col min="${index + 1}" max="${index + 1}" width="${columnWidth}" customWidth="1"/>`
-  }).join('')
+  const cols = columnWidths
+    .map((columnWidthValue, index) => `<col min="${index + 1}" max="${index + 1}" width="${columnWidthValue}" customWidth="1"/>`)
+    .join('')
 
   const parts = {
     '[Content_Types].xml':
@@ -6161,11 +6637,24 @@ function buildXlsx(rows, sheetName = '测试用例') {
     'xl/styles.xml':
       '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
       '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
-      '<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>' +
-      '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>' +
+      '<fonts count="2">' +
+      '<font><sz val="11"/><name val="Calibri"/></font>' +
+      '<font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>' +
+      '</fonts>' +
+      '<fills count="3">' +
+      '<fill><patternFill patternType="none"/></fill>' +
+      '<fill><patternFill patternType="gray125"/></fill>' +
+      '<fill><patternFill patternType="solid"><fgColor rgb="FF1F4E79"/><bgColor indexed="64"/></patternFill></fill>' +
+      '</fills>' +
       '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>' +
       '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
-      '<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs>' +
+      '<cellXfs count="3">' +
+      '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>' +
+      // 表头：蓝底白字、居中、可换行
+      '<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>' +
+      // 正文：顶端对齐 + 自动换行（步骤描述这类多行内容按原样折行显示）
+      '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>' +
+      '</cellXfs>' +
       '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>' +
       '<dxfs count="0"/><tableStyles count="0"/>' +
       '</styleSheet>',
@@ -6316,12 +6805,13 @@ ChoerodonPlugin.prototype.readCompanionSession = async function readCompanionSes
             text: String(row.text ?? ''),
             at: Number(row.at) || 0,
             skillName: text(row.skillName, 120),
+            skillVersion: text(row.skillVersion, 20),
             tools: (Array.isArray(row.tools) ? row.tools : []).slice(0, 40).map((tool) => ({
               label: text(tool?.label, 200),
               summary: text(tool?.summary, 400),
               ok: tool?.ok === true,
               ...(tool?.image?.attachmentId ? { image: tool.image } : {}),
-              ...(tool?.file?.name ? { file: { name: text(tool.file.name, 200), label: text(tool.file.label, 200), rows: Number(tool.file.rows) || 0 } } : {}),
+              ...(tool?.file?.name ? { file: { name: text(tool.file.name, 200), label: text(tool.file.label, 200), rows: Number(tool.file.rows) || 0, ...(tool.file.ref ? { ref: text(tool.file.ref, 64) } : {}), ...(tool.file.source ? { source: text(tool.file.source, 500) } : {}) } } : {}),
             })),
             // 还在生成中的草稿：界面据此显示「正在生成」并允许停止。
             ...(row.draft === true ? { draft: true } : {}),
@@ -6512,16 +7002,19 @@ ChoerodonPlugin.prototype.exportTestCases = async function exportTestCases({ csv
   const rows = parseCsv(raw)
   if (rows.length < 2) throw new Error('CSV 至少要有一行表头和一行数据')
   if (rows.length > EXPORT_MAX_ROWS) throw new Error(`行数太多（${rows.length}，上限 ${EXPORT_MAX_ROWS}）`)
+  const dir = companionExportDir()
+  await mkdir(dir, { recursive: true })
+  // 文件名就用用户给的名字；重名才在后面加 (2)、(3)，不再拼时间戳前缀。
+  // 时间戳前缀会被模型念进回答里（mx5xsykj-xxx.xlsx），看着像乱码，见 DETAIL v0.16.6。
   const base = safeExportName(fileName)
-  const stored = `${Date.now().toString(36)}-${base}`
-  await mkdir(companionExportDir(), { recursive: true })
+  const stored = uniqueExportName(base)
   const buffer = buildXlsx(rows, sheetName)
-  await writeFile(join(companionExportDir(), stored), buffer, { mode: 0o600 })
+  await writeFile(join(dir, stored), buffer, { mode: 0o600 })
   return {
-    summary: `已生成 Excel：${base}（${rows.length - 1} 行 × ${rows[0].length} 列，${Math.round(buffer.length / 1024)}KB）`,
-    file: join(companionExportDir(), stored),
+    summary: `已生成 Excel：${stored}（${rows.length - 1} 行 × ${rows[0].length} 列，${Math.round(buffer.length / 1024)}KB）`,
+    file: join(dir, stored),
     name: stored,
-    label: base,
+    label: stored,
     rows: rows.length - 1,
     columns: rows[0].length,
     size: buffer.length,
@@ -6584,7 +7077,7 @@ ChoerodonPlugin.prototype.companionChat = async function companionChat({ session
   // 技能目录先取一次：既要给「手动选中的技能」拉正文，也要给模型一个「按意图自己挑」的索引。
   let catalog = []
   try {
-    catalog = await this.skillCatalog()
+    catalog = await this.skillCatalog({ force: true })
   } catch {}
 
   const baseTools = this.companionTools ?? []
@@ -6606,9 +7099,66 @@ ChoerodonPlugin.prototype.companionChat = async function companionChat({ session
         execute: async (args) => {
           const picked = catalog.find((row) => row.code === args?.code)
           if (!picked) throw new Error(`没有这个技能：${args?.code ?? ''}`)
-          const detail = await this.skillDetail(picked.id)
-          return { skill: picked.name, code: picked.code, markdown: String(detail.markdown ?? '').slice(0, SKILL_PROMPT_LIMIT) }
+          // 强制取最新：平台刚发布的新版本不能被 10 分钟缓存挡住。
+          const detail = await this.skillDetail(picked.id, { force: true })
+          return {
+            skill: picked.name,
+            code: picked.code,
+            version: String(detail.version ?? ''),
+            updatedAt: String(detail.updatedAt ?? ''),
+            note: '只包含 SKILL.md 正文。需要核对 scripts/、references/ 的真实内容用 read_skill_file；需要用脚本生成 Excel 用 run_skill_script。',
+            markdown: String(detail.markdown ?? '').slice(0, SKILL_PROMPT_LIMIT),
+          }
         },
+      },
+      {
+        name: 'read_skill_file',
+        description:
+          '读取技能包里的真实文件（scripts/*.py、references/*.md|csv 等）。' +
+          '不传 path 时返回文件清单；需要判断「正文说的脚本是否真的同步了」时用它，不要猜。',
+        parameters: {
+          type: 'object',
+          properties: {
+            code: { type: 'string', description: '技能编码', enum: catalog.map((row) => row.code) },
+            path: { type: 'string', description: '包内相对路径，如 scripts/generate_testcase_assets.py；省略则只列清单' },
+          },
+          required: ['code'],
+          additionalProperties: false,
+        },
+        execute: async (args) => this.skillFile({ code: args?.code, path: args?.path }),
+      },
+      {
+        name: 'run_skill_script',
+        description:
+          '执行技能包 scripts/ 下的 Python 脚本（uv run <包内脚本> <args>），用于按技能要求生成 Excel 或录入测试用例。' +
+          '只允许技能包内 scripts/*.py，参数用数组传；产出文件会自动出现在面板的文件卡片里。' +
+          '技能脚本通常只接受相对路径（如 测试管理/中间产物/...），cwd 传工作区根目录。',
+        parameters: {
+          type: 'object',
+          properties: {
+            code: { type: 'string', description: '技能编码', enum: catalog.map((row) => row.code) },
+            script: { type: 'string', description: '脚本相对路径，如 scripts/generate_testcase_assets.py' },
+            args: { type: 'array', items: { type: 'string' }, description: '传给脚本的参数数组，如 ["--input","测试管理/...csv","--output","测试管理/...xlsx"]' },
+            inputFiles: {
+              type: 'array',
+              description: '执行前先落盘的文件（如技能要求的 13 列 CSV）。路径相对于 cwd',
+              items: {
+                type: 'object',
+                properties: {
+                  path: { type: 'string', description: '相对路径，如 测试管理/中间产物/M09_预提管理/xxx_testcase_input.csv' },
+                  content: { type: 'string', description: '文件全文' },
+                },
+                required: ['path', 'content'],
+                additionalProperties: false,
+              },
+            },
+            cwd: { type: 'string', description: '工作目录（相对路径按它解析）。用户指定过产出目录时必须传；省略则沿用上次用过的目录，都没有才落到插件工作区' },
+            timeout: { type: 'number', description: '超时毫秒，默认 120000，上限 300000' },
+          },
+          required: ['code', 'script'],
+          additionalProperties: false,
+        },
+        execute: async (args) => this.skillRun(args),
       }]
     : []
   const toolImpls = [...baseTools, ...skillTool]
@@ -6630,7 +7180,15 @@ ChoerodonPlugin.prototype.companionChat = async function companionChat({ session
     : (Array.isArray(messages) ? messages.slice(0, -1) : [])
   const history = []
   for (const row of priorRows.slice(-COMPANION_HISTORY)) {
-    const value = String(row?.text ?? row?.content ?? '').trim()
+    // 历史里带上「上一轮生成过哪些文件」：不然模型回看时只看到文字，
+    // 会把已生成的文件当成没生成，顺着重做一份 (2)（DETAIL v0.16.7）。
+    const produced = row?.role === 'assistant' && Array.isArray(row?.tools)
+      ? row.tools.filter((tool) => tool?.file?.name).map((tool) => tool.file.name)
+      : []
+    const value = [
+      String(row?.text ?? row?.content ?? '').trim(),
+      produced.length ? `（这一轮已生成文件：${produced.join('、')}，面板里可下载）` : '',
+    ].filter(Boolean).join('\n')
     if (!value) continue
     history.push(row?.role === 'assistant'
       ? companionAssistantMessage([{ type: 'text', text: value }], provider, model)
@@ -6652,6 +7210,7 @@ ChoerodonPlugin.prototype.companionChat = async function companionChat({ session
   let system = this.companionSystemPrompt()
   /** 这一轮用了哪个技能（手动选或模型自选），要记进会话里。 */
   let usedSkillName = ''
+  let usedSkillVersion = ''
   // 技能是可选项：选了就把平台的 SKILL.md 正文注入系统提示，并在流里回一条 skill 事件，
   // 界面上标出「这轮用的是哪个技能」。取不到技能不挡对话，只报一句 note。
   // 会话绑定了技能（从工作项抽屉开会话）时，后续轮次没指定就沿用绑定，保证多轮仍是同一个技能在做事。
@@ -6660,10 +7219,11 @@ ChoerodonPlugin.prototype.companionChat = async function companionChat({ session
     try {
       const picked = catalog.find((row) => row.code === wanted || row.id === wanted)
       if (picked) {
-        const detail = await this.skillDetail(picked.id)
+        const detail = await this.skillDetail(picked.id, { force: true })
         system += `\n\n${this.companionSkillPrompt({ ...picked, ...detail })}`
         usedSkillName = picked.name
-        sseWrite(res, { t: 'skill', code: picked.code, name: picked.name })
+        usedSkillVersion = String(detail.version ?? '')
+        sseWrite(res, { t: 'skill', code: picked.code, name: picked.name, version: usedSkillVersion })
       } else {
         sseWrite(res, { t: 'note', text: `没找到技能「${wanted}」，这轮按通用规则回答。` })
       }
@@ -6702,6 +7262,7 @@ ChoerodonPlugin.prototype.companionChat = async function companionChat({ session
     }
     draft.text = answerText
     draft.skillName = usedSkillName || draft.skillName
+    draft.skillVersion = usedSkillVersion || draft.skillVersion
     draft.tools = toolRecords.slice(0, 40).map((tool) => ({ ...tool }))
     draft.at = Date.now()
     try {
@@ -6715,6 +7276,7 @@ ChoerodonPlugin.prototype.companionChat = async function companionChat({ session
     if (draft) {
       draft.text = answerText
       draft.skillName = usedSkillName || draft.skillName
+      draft.skillVersion = usedSkillVersion || draft.skillVersion
       draft.tools = toolRecords.slice(0, 40)
       draft.at = Date.now()
       delete draft.draft
@@ -6724,6 +7286,7 @@ ChoerodonPlugin.prototype.companionChat = async function companionChat({ session
         text: answerText,
         at: Date.now(),
         skillName: usedSkillName,
+        skillVersion: usedSkillVersion,
         tools: toolRecords.slice(0, 40),
       })
     }
@@ -6806,15 +7369,25 @@ ChoerodonPlugin.prototype.companionChat = async function companionChat({ session
         const summary = text(value?.summary, 300) || companionToolSummary(call.name, value)
         const image = value?.image?.attachmentId ? value.image : null
         const file = value?.file && value?.name
-          ? { name: text(value.name, 200), label: text(value.label, 200) || text(value.name, 200), rows: Number(value.rows) || 0, columns: Number(value.columns) || 0 }
+          ? {
+              ref: text(value.file?.ref ?? '', 64),
+              source: text(value.file?.source ?? '', 500),
+              name: text(value.name, 200),
+              label: text(value.label, 200) || text(value.name, 200),
+              rows: Number(value.rows) || 0,
+              columns: Number(value.columns) || 0,
+            }
           : null
         if (image) sseWrite(res, { t: 'image', id: call.id, attachmentId: image.attachmentId, mediaType: image.mediaType })
-        if (file) sseWrite(res, { t: 'file', id: call.id, name: file.name, label: file.label, rows: file.rows, columns: file.columns })
+        if (file) sseWrite(res, { t: 'file', id: call.id, name: file.name, label: file.label, rows: file.rows, columns: file.columns, ref: file.ref, source: file.source })
         sseWrite(res, { t: 'tool-result', id: call.id, ok: true, summary })
         toolRecords.push({ label, summary, ok: true, ...(image ? { image } : {}), ...(file ? { file } : {}) })
         // 工具结果是阶段性的里程碑，立刻落一次草稿，切走再回来能看到已经跑了哪些。
         void saveDraft(true)
-        if (call.name === 'use_skill' && value?.skill) usedSkillName = text(value.skill, 120)
+        if (call.name === 'use_skill' && value?.skill) {
+          usedSkillName = text(value.skill, 120)
+          usedSkillVersion = text(value.version, 20)
+        }
         if (blocks) history.push(companionBlocksMessage(call.id, blocks))
         else history.push(companionToolMessage(call.id, JSON.stringify(value ?? null), false))
       } catch (error) {

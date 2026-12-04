@@ -394,6 +394,272 @@ v0.16.5：运行中把「重命名」「清空」也禁掉（条件 `busy || cur
 清空原本会先 stop 再清，但「清空一个正在跑的东西」这个动作容易被误解，干脆等它跑完或先点停止。
 `clearSession()` 里的 stop 分支保留，供 API/其它入口调用。
 
+v0.16.6：导出文件名去掉时间戳前缀。原来存成 `${Date.now().toString(36)}-${base}`（例如
+`mx5xsykj-预提反冲_测试用例.xlsx`），本意是防重名，结果模型把带前缀的路径念进回答里，看着像乱码。
+现在直接用用户给的名字，只有同名文件已存在才加 `(2)`、`(3)`；工具返回的 `file/name/label` 三者一致，
+下载链接与气泡文字也不再出现前缀。
+
+### v0.16.7：明明生成了 Excel，用户却以为没生成
+
+现象：从工作项一键开工，第一轮回答里写着「Excel 已生成」，用户却说没看到文件，提醒一句之后模型才重做一份 `(2)`。
+
+查会话文件后确认：**第一轮确实调用了 `choerodon_export_excel`，文件也真写出来了**（44KB，工具记录里带 `file`），
+实时流和回看都能渲染出下载入口。问题有两层：
+
+1. 下载入口只是工具条里一个 11.5px 的小胶囊，夹在一堆工具摘要中间，几乎看不见；
+2. 回放历史时只喂给模型「回答正文」，**不带工具结果**，所以用户说「你没生成」时，模型没有证据反驳，
+   顺着承认并重做（于是出现 `(2)`）。
+
+修法：
+
+- 助手消息里只要有生成文件，就在正文下面渲染一张**文件卡片**（XLSX 徽标 + 文件名 + `行 × 列`，整张可点下载）；
+- 组装历史时给 assistant 消息追加「（这一轮已生成文件：…，面板里可下载）」，让模型知道上一轮产出了什么；
+- 系统提示加两条：一键开工时不要反问「要不要生成 Excel」；生成后必须报出文件名，追问时先看历史里有没有现成文件。
+
+验证：用真实会话文件（`765afaff…`）走一遍渲染，两轮各自出现 1 个文件卡片 + 1 个缩略图；实时 kickoff 流里
+`file` 事件也能渲染出卡片。
+
+v0.16.8：文件不能就地打开。原来卡片只能「下载」，用户得去下载目录找文件、再双击打开。
+现在加两条宿主路由与卡片上的三个动作：
+- `POST /companion/export/open { name }`：Windows 走 `rundll32 url.dll,FileProtocolHandler <path>`（比 `cmd start` 少一层转义，
+  中文/空格路径都稳），macOS 走 `open`，Linux 走 `xdg-open`；文件仍在 `exports/` 里，编辑后保存即写回同一份。
+- `POST /companion/export/reveal { name }`：`explorer /select,<path>` 定位文件。
+- 卡片的「打开 / 下载 / 文件夹」三个按钮；文件名仍做白名单校验（不允许路径分隔符与 `..`），只认 `exports/` 下的 `.xlsx`。
+实测：`/open` 传不存在的文件返回 404、传 `../x` 返回 400、下载路由行为不变。
+（隔离实例里 `/open` 会报 `spawn EPERM`，是因为该实例由 DSH 沙箱进程拉起；实测同一 `execFile` 在完整权限下
+`spawn ok`，桌面版 DSH 进程不在沙箱内，点击「打开」可正常唤起 Excel/WPS。）
+
+v0.16.9：「文件夹」点了没反应。原来用 `explorer.exe /select,<完整路径>`，这条命令在带空格/中文的路径上
+经常解析失败：Explorer 直接退出，既不开窗口也不报错，前端看起来就是「没反应」。
+改成 `explorer.exe <目录>` 直接打开 exports 目录（`explorer` 起不来时退回 `rundll32 url.dll,FileProtocolHandler <目录>`）；
+按钮同时从 ghost 改成带边框的常规按钮，和「打开/下载」风格一致。
+
+v0.16.10 / v0.16.11：桌面版宿主里「文件夹」仍然打不开，日志显示 `via: explorer`、进程起来了但没有窗口。
+
+排查：宿主是 `dsh-desktop-host`（Electron 以 Node 模式跑），`import('electron')` 拿不到 `shell`，只能 spawn；
+而 `explorer.exe` 的 DDE 交接在无控制台父进程里会静默失败——返回成功却没有窗口，前端看不出异常。
+
+改法（v0.16.11）：不再信任「进程起来了」这件事，改成**按顺序试 + 数窗口验证**：
+1. Electron `shell.openPath`（真有 shell 时最稳）；
+2. `explorer.exe <目录>`；
+3. `explorer.exe /n,<目录>`（强制新窗口，绕开 DDE 复用）；
+4. `rundll32 url.dll,FileProtocolHandler <目录>`；
+5. `cmd.exe /c start "" <目录>`。
+每种方法后等 1.2 秒，用 `Shell.Application.Windows()` 数一次窗口数；没增加就换下一种，并逐条写进
+`%USERPROFILE%\.dsh\choerodon-harness\open.log`。全部失败时，卡片顶部报错并把目录路径复制到剪贴板。
+
+实测（完整权限实例）：`before: 0 → explorer → after: 1`，接口返回 `{"ok":true,"via":"explorer"}`，
+窗口确实出现；沙箱实例里所有 spawn 会 EPERM，接口返回结构化错误而不是假装成功。
+
+v0.16.12：终于定位到真正的坑——**窗口被建成了隐藏窗口**。
+日志里 `before/after` 一直在涨，但 `Shell.Application.Windows()` 查出来 `Visible=False`：
+spawn 时传了 `windowsHide: true`，Explorer/Excel 的新窗口继承了 `SW_HIDE`，进程、窗口句柄都在，用户就是看不到。
+
+修法：
+- 启动 GUI 程序（explorer / rundll32 / cmd start）时**不再传 `windowsHide`**；
+- 判断成功改成数**可见**窗口（过滤 `$_.Visible`）；
+- 每次尝试后顺手把可能被隐藏的同目录窗口 `Visible=$true`（`unhide` 也算一种成功方式）；
+- 日志多记一个 `hiddenShown` 字段。
+
+实测：同样的点击，窗口 `visible=True`，日志 `before: 2 → explorer → after: 3`；隐藏窗口被显式显示后也计入成功。
+
+v0.16.13：点「打开」时 Excel 明明开了，界面却报「rundll32: 没有出现窗口；cmd-start: 没有出现窗口」。
+原因还是验证方式：0.16.11 起用「资源管理器窗口数」判断成功，但**打开 xlsx 是 Excel 接管，不会新增 Explorer 窗口**，
+于是每次都判失败、把两种方法都试完、最后抛 500。
+修法：验证只对「打开文件夹」启用（数可见的 Explorer 窗口）；「打开文件」只要进程成功拉起就算成功，
+日志记 `after: "not-applicable"`。实测 `POST /export/open` 返回 `{"ok":true,"via":"rundll32"}`，
+Excel 进程数增加（测完按新 PID 关闭，不影响已有实例）。
+
+v0.16.14：点「打开/文件夹」时提示条把聊天区往下压，消息像被「刷了一遍」，得重新滚到文件卡片。
+原因是提示做成了一条占位的 banner（插在消息区上方）。改成**浮层 toast**：
+`.c7n-toasts` 绝对定位在会话区右上角、不参与 flex 布局，出现/消失都不改变消息区高度；
+另外 `openExport`/`revealExport` 前后各钉一次滚动位置（`requestAnimationFrame` + 60ms 兜底），
+即使有别的重排也不会把消息顶走。
+
+v0.16.15：Excel 两个显示问题。
+1. 多行步骤（`\n`）在单元格里不折行、行高也不够：原来正文单元格没有 `wrapText`，行也没设高度。
+   现在正文 `cellXfs` 带 `<alignment vertical="top" wrapText="1"/>`，并按内容**算行高**：
+   每行取各列估算折行数的最大值（中文按 2 字符宽，列宽按内容估算），`ht = lines × 15 + 4`，上限 409；
+   表头行固定 24。打开即按内容高度显示，不用再进单元格敲回车。
+2. 表头改成**蓝底白字**：`fills` 加 `FF1F4E79` 实心，表头字体白色加粗、水平垂直居中、可换行。
+openpyxl 校验：`B1.fill=FF1F4E79`、`font.color=FFFFFFFF`、居中、`B2.wrap=True`、3 行内容行高 49、2 行 34。
+
+v0.16.16：技能刚在平台发布，插件却像没更新。
+原因有两层：
+1. `skillDetail`/`skillCatalog` 原来有 10 分钟缓存，刚发布的 v2 可能在 TTL 内命中旧值；
+2. 更关键的是，v2 正文里那三处改动**确实没有生效**（流程总览没有「两条路径」、§5 路径仍是
+   `<模块编号>_<模块名>` 目录、自检清单没有「三列残留」）——AI 读的是 v2，说的也是事实。
+改法：
+- 一键开工与会话内 `use_skill` 都改成 `{ force: true }` 强制取最新，不再被 TTL 挡住；
+- `use_skill` 返回与系统提示都带上**平台版本号与更新时间**，回答里技能标签显示「技能：XXX vN」；
+- 系统提示明确写「读不到 scripts/ 与 references/，不要假设脚本细节」；
+- 对话消息落盘 `skillVersion`，回看历史也知道当时用的是哪一版。
+另外实测：技能包 zip 在私有 OBS（403），`use_skill` 只返回 `SKILL.md`，脚本是否已同步 13 列无法由插件验证。
+
+### v0.17.0：插件能读技能包里的真实文件了
+
+`use_skill` 只拿得到 SKILL.md，`scripts/`、`references/` 在私有 OBS 的 zip 里，直连 403。
+这次补上一条完整链路：
+
+1. `skillPackage()` 取当前生效版本记录（`fileUrl` + `packageSha256`）；
+2. 宿主调 `c7n file download <fileUrl> --bucket private` 换签名地址下载 zip（只认 zip）；
+3. `tar -xf` 解压（Windows 10+ 自带 bsdtar），失败退回 PowerShell `Expand-Archive`；
+4. 缓存到 `$DSH_HOME/choerodon-harness/skill-cache/<技能id>-v<版本>-<包哈希前10位>/`，版本一变自动换目录；
+5. 包里通常有一层顶层目录（`c7n-test-engineer/`），`skillPackageRoot()` 自动剥掉，路径按 `scripts/...` 写即可；
+6. 新工具 `read_skill_file({ code, path? })`：不传 path 返回文件清单，传了返回文本内容（只允许 md/csv/py/json 等文本，单文件 ≤200KB，拒绝 `..`）。
+
+实测（真实账号）：`read_skill_file('c7n-test-engineer')` 返回 7 个文件；读
+`scripts/generate_testcase_assets.py` 得到 `HEADERS = ["标题编号","标题",...]`、`REQUIRED_COLUMNS` 含 `标题编号`；
+`references/sample_testcase_input.csv` 首行是 13 列——v2 包与 v2 正文一致。
+本机没有 c7n 时给明确提示（装好并 `c7n login`，或用 `DSH_C7N_CLI` 指定路径）。
+
+### v0.18.0：能按技能要求真的跑脚本
+
+之前只能读包、不能执行，导致技能正文要求「只能调 `scripts/generate_testcase_assets.py`」时，AI 只能用内置导出顶替。
+新增工具 `run_skill_script({ code, script, args, cwd, timeout })`：
+1. 只允许技能包 `scripts/*.py`，参数数组（不拼 shell），默认 120s、上限 300s；
+2. 用 `uv run <包内脚本> <args>` 执行（`DSH_UV` 可指定 uv；找不到时给安装提示）；
+3. 解析脚本输出的 JSON 摘要（`output_xlsx`、`case_count`），把产物复制进 `exports/` 并返回 `file/name/label/rows`，
+   面板直接出「打开/下载」卡片；
+4. 每次执行追加一行到 `choerodon-harness/skill-exec.log`（技能、版本、脚本、参数、cwd、退出码、耗时、产物）；
+5. 默认开启，`DSH_SKILL_EXEC=off` 可整体关闭。
+
+实测（v3 包）：`uv run generate_testcase_assets.py --input 测试管理/中间产物/...csv --output 测试管理/测试用例/...xlsx`
+退出码 0、耗时 271ms；产物 5589 字节、3 行 × 13 列、表头 `4472C4` 蓝底白字、`C2` 自动换行；
+`case_count=2` 正确回填到文件卡片。
+注意：该脚本只接受相对路径（输出必须在 `测试管理/` 下），`cwd` 要传工作区根目录；用绝对路径会被脚本自己拒绝。
+
+v0.18.1：「一步到位」——AI 不用再要求用户手工建 CSV。
+`run_skill_script` 新增 `inputFiles: [{ path, content }]`：执行前按 `cwd` 把 CSV 等文件落盘（只允许相对路径、拒绝 `..` 与盘符，
+自动建父目录），随后再 `uv run` 脚本；返回值里带 `inputFiles` 回执。`cwd` 不存在时会自动创建。
+系统提示同步要求：脚本需要 CSV 时把全文放进 `inputFiles`，不许让用户自己建文件。
+
+实测：`inputFiles` 写入 `测试管理/中间产物/M09_预提管理/v1_testcase_input.csv` →
+脚本 exit 0、`case_count=3`、`warnings=[]` → 产物 `测试管理/测试用例/M09_预提管理/v1_测试用例.xlsx`
+自动复制进 `exports/v1_测试用例.xlsx`，openpyxl 校验 4 行 × 13 列、表头 `4472C4`、`C2` 自动换行。
+
+v0.18.2：同一次生成出现两份文件。根因是 `skillRun` 把脚本产物「复制」进 `exports/` 供面板下载，
+而脚本本来已经写到了用户指定目录——于是用户目录一份、`exports/` 一份。
+改法：**不再复制**。新增产出登记表 `choerodon-harness/produced-files.json`（`ref → {path,name,at}`，
+读时顺手清理已删除的条目）：
+- `skillRun` 只登记原路径并返回 `file.ref`；
+- `/companion/export/download|open|reveal` 接受 `ref`：命中登记表就操作那份原文件，否则按老逻辑走 `exports/` 下的文件名；
+- 前端卡片把 `ref` 带上（会话消息里也持久化 `ref`），「打开/下载/文件夹」都指向用户指定路径那一份。
+
+实测：脚本产物 `测试管理/测试用例/M09_预提管理/t3_用例.xlsx` 生成后，`exports/` **没有新增文件**；
+登记表命中 `ref -> 原路径`；按 `ref` 下载返回 200（5555 字节），乱填 `ref` 回落到文件名校验返回 404，
+老的文件名下载仍然 200。
+
+v0.18.3：点一次「文件夹」弹了三个窗口，还报「没有出现窗口」。
+两个 bug 叠在一起：
+1. 验证窗口的过滤条件写死成 `LocationURL -like '*choerodon-harness*'`，产物一旦放到别的目录（如
+   `.dsh\profiles\desktop\测试管理\…`）就永远数不到窗口；
+2. 改用 `$_.Path` 比较目录时才发现：Shell 窗口的 `.Path` 是**进程当前目录**（实测都是 `C:\WINDOWS\`），
+   不是文件夹，所以也永远不匹配。
+
+修法：
+- 目标目录先生成 `file:///…` 的 AbsoluteUri，再和窗口 `LocationURL` **精确比较**（中文/空格会被同样编码）；
+- `countWindowsAt(folder)` / `showWindowsAt(folder)` 都按目标目录判断，不再有固定目录名；
+- `run_skill_script` 不传 `cwd` 时落到 `choerodon-harness/workspace`，不再写进宿主进程的 profile 目录。
+
+实测：目标目录在 `choerodon-harness` 之外时，`before:0 → explorer → after:1`，接口 200，只弹一个窗口；
+旧逻辑下同一场景会连开四个窗口并最终 500。
+
+v0.18.4：中文目录下「文件夹」仍误报失败。`LocationURL` 对中文**不做百分号编码**（如
+`file:///D:/…/NEW_模块`），而我们用 `[uri]` 生成的 `$want` 是编码后的（`NEW_%E6%A8%A1%E5%9D%97`），
+两者永不相等——窗口开了却数不到。
+改用 `$w.Document.Folder.Self.Path` 直接和目标目录比较（这是 Shell 窗口真正的文件夹路径；
+`.Path` 是进程当前目录、`LocationURL` 编码不一致，都不可靠）。
+实测：产物换到 `D:\…\path-b\测试管理\测试用例\NEW_模块`（含中文）后，按 ref 打开 → `before:0 → after:1`、HTTP 200，
+弹的就是该目录；说明「文件夹」路径完全由登记表里的产物路径推导（`dirname`），没有写死。
+
+v0.18.5：产物没落在用户指定目录。
+日志显示 16:06 那次 `cwd=E:\Hand\AI-Work-DS\Choerodon`（正确），16:14 那次 `cwd=C:\Users\Nicole\.dsh\profiles\desktop`
+（错误）：宿主当时还没重启到新版本，默认 cwd 是 `process.cwd()`，AI 又没传 `cwd`，就落进了 profile 目录。
+改法：
+- `run_skill_script` 增加「记住上次产出目录」：显式传 `cwd` 时写进 `choerodon-harness/settings.json` 的 `lastCwd`，
+  以后省略 `cwd` 自动沿用它（目录不存在才退回 `choerodon-harness/workspace`）；
+- 工具说明与系统提示都明确：用户指定过目录就必须传 `cwd`，不许让它落到默认目录、也不许事后让用户自己搬文件。
+
+实测：第一次 `cwd=…\remember-test` → 写入 settings；第二次省略 `cwd` → 仍落到 `…\remember-test`。
+已把「误生成在 profile 的那份」移到 `E:\Hand\AI-Work-DS\Choerodon\测试管理\测试用例\M09_预提申请单反冲\`。
+
+### v0.18.6：会话不流式 / 「全部已读」清不掉
+
+**一、看不到流式输出，跑完还要切会话**
+先量了服务端：`meta` 0.4s、`delta` 从 1.0s 起陆续到达，SSE 本身是流式的；客户端也做了带延迟的桩测试，
+气泡确实边收边长。所以按「三层兜底」修：
+- 服务端：写头后 `res.flushHeaders()`、`socket.setNoDelay(true)`，每次 `sseWrite` 后 `res.flush?.()`，
+  避免 Electron/代理把小块攒住；
+- 客户端：流结束后 `openSession(当前会话)` 兜底重读，即使增量一个都没画出来，最终正文也会出现（不用切会话）；
+- 客户端：`busy` 期间每 3 秒读一次会话草稿（宿主每 1.2s 落盘），发现有更长的正文就补进当前气泡。
+
+**二、「全部已知」点了通知还在**
+`newTasks({acknowledge:true})` 把新确认的 id 拼在 1000 条基线的**尾巴**上再 `.slice(0,1000)`，
+刚好被整段截掉 → 下一次又全算新任务。改成新 id 排前面、上限 2000。
+实测：`ack` 前 count=3，`ack=1` 返回 `acknowledged=3`，随后连读两次 count 都是 **0**。
+
+v0.18.7：还是「跑完才看到内容」，终于定位到真正的竞态。
+一键开工时有两个 `useEffect([])` 同时在跑：
+- `startKickoff()`：发出 kickoff、建好流式气泡、开始收 delta；
+- bootstrap 引导：`refreshSessions()` 之后 `openSession(...)`，把消息列表**整个替换**成磁盘上的会话（那时只有 1 条提问）。
+
+于是气泡被换掉，后续 delta 全打在「不存在的最后一条 assistant」上（`patchLast` 空列表直接返回），
+界面上一直是空的；直到流结束触发兜底重读，内容才「突然出现」——正好对上「跑完才看到」。
+修法：bootstrap 引导在有 `kickoff`、或当前 `busy`（有流在跑）时直接跳过；开工与发送自己负责会话。
+`kickoff-harness` 增加断言：开工过程中不允许出现 `sessions/new` 引导调用（流结束后的 `sessions/get` 兜底重读允许）。
+流式桩测试保持通过（气泡 166→170→173 逐帧变长、最终文本完整）。
+
+v0.18.8：从工单跳到 AI 伙伴后，左侧只剩当前会话，切换一次页面才有其它会话。
+这是 0.18.7 的连带问题：为防覆盖流式气泡，bootstrap 在 `kickoff || busy` 时**整体跳过**，
+连 `refreshSessions()` 都没跑，`sessions` 一直是空数组。
+修法：开工/流进行中时 bootstrap **只拉列表、不打开会话**；`startKickoff` 收到 `session` 事件时也立刻
+`refreshSessions()`，会话一建好左侧就齐了。
+`kickoff-harness` 的桩数据改成两个会话，并断言开工后左侧渲染出了 `.c7n-csrow` 列表行。
+
+v0.18.9：切走再回到运行中的会话，只有一次快照、要等跑完才刷新。
+原来「追草稿」的轮询只在 `busy`（本地有流）时跑；切走后本地流已 detach，`busy=false`，
+所以回来只看到 `openSession` 那一次快照，后续更新要等整轮结束。
+改成 `busy || currentRunning` 都追：
+- 本地有流：每 3 秒兜底（防 SSE 缓冲）；
+- 切回来（后台跑、本地无流）：每 1.5 秒读一次草稿，正文变长就补进当前气泡，工具结果变多就替换工具列表；
+- 本地只有提问时补一个「正在生成」气泡再接着追。
+`session-watch-check.mjs` 用桩数据模拟「运行中会话 + 草稿逐次变长」，断言切回来后的气泡单调增长
+（实测 295→295→296→297）。
+
+v0.18.10：会话里出现两张一模一样的 Excel 卡片。
+查会话文件：同一条 assistant 消息里有 **两条 `run_skill_script` 记录**，都 `ok:true`、文件名与行数相同、
+ref 不同——AI 对同一份输出把脚本跑了两遍，每次运行都登记一个文件，于是画了两张卡。
+修法：
+- 产出登记表对**同一路径复用同一个 ref**（不再每次生成新 ref）；
+- `file` 记录全链路带上 `source`（绝对路径），会话落盘与前端都保留；
+- 前端按 `source`（没有则 `文件名|行数`）去重：文件卡片和工具条里的「下载」小链接都只显示一次；
+- 系统提示加一条：脚本成功产出后不要对同一份输出重跑，要覆盖就带 `--overwrite` 跑同一条命令。
+验证：构造「两条同 source 的 run_skill_script」会话 → 渲染出 **1 张卡片、1 个下载链接**；
+改造前的真实会话（无 source、ref 不同）也按 `文件名|行数` 收敛成 1 张卡。
+
+### v1.2.0：合并 0.18.10，并把 1.1.0 漏掉的三条补回来
+
+上游 0.18.10 收进来的内容（技能强取最新、`read_skill_file`、`run_skill_script` 与 `inputFiles`、
+产物 `ref` 直指原路径不再复制、`countWindowsAt` 按目录验证、Excel 折行与表头配色、
+`flushHeaders`/`res.flush`、引导流程不覆盖流式气泡、草稿追平 1.5 秒、`acknowledge` 上限 2000、
+文件卡片按 `source` 去重）见 README 的 v1.2.0 一节，这里只记合并时发生的回退。
+
+合并用三方比对（base = 0.16.14，ours = 1.1.0，theirs = 0.18.10），发现 1.1.0 相对 0.16.14
+**删掉了三处**，而这三处正好是 v0.16.6 / v0.16.7 修过的老问题：
+
+1. `exportTestCases` 退回 `${Date.now().toString(36)}-${base}`。1.0.0 整合 0.16.5 时把
+   v0.16.6「去掉时间戳前缀」的改动丢了，模型把前缀念进回答里，看着像乱码。
+   现在改回 `uniqueExportName(base)`（同名才加 `(2)`），`name` 与 `label` 都是最终文件名。
+2. 组装历史时只写 `row.text`，丢掉了「（这一轮已生成文件：…，面板里可下载）」。
+   模型回看时没有证据，用户说「你没生成」就顺着重做一份 `(2)`。
+3. 系统提示少了第 7、8 两条（不要反问「要不要生成 Excel」、生成后必须报文件名）。
+   提示从第 6 条直接结束，v0.16.7 的约束全部失效。
+
+判据是 `git diff base ours` 里这三段全是删除行；合并后逐条断言：
+`这一轮已生成文件` / `要不要生成 Excel` / `先看历史里有没有` / `uniqueExportName(` 四处命中，
+`Date.now().toString(36)` 在导出路径上零命中。
+
 ### v0.12.1 修复：面板点进去一片空白
 
 现象：升级到 0.12.0 后点「猪齿鱼」整个主面板空白，没有任何报错界面。

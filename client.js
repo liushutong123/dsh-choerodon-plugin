@@ -5162,6 +5162,7 @@ window.__ModuleLoader__.load({
           ...(tool.file?.name ? { file: tool.file } : {}),
         })),
         skillName: row.skillName ?? '',
+        skillVersion: row.skillVersion ?? '',
         draft: row.draft === true,
       }), [])
 
@@ -5206,6 +5207,13 @@ window.__ModuleLoader__.load({
       // 进页签先拉会话列表；一个都没有就建一个，避免空白面板。只跑一次。
       useEffect(() => {
         if (!info || bootstrapped.current) return
+        // 一键开工自己会建会话并跑第一轮；当前有流在跑时也别去「打开会话」，
+        // 否则 openSession 会把流式气泡整个替换掉——表现就是跑完才看到内容。
+        // 但会话列表还是要拉出来，不然从工单跳过来时左侧只有当前这一条。
+        if (kickoff || busy) {
+          refreshSessions().catch(() => null)
+          return
+        }
         bootstrapped.current = true
         let cancelled = false
         ;(async () => {
@@ -5230,7 +5238,7 @@ window.__ModuleLoader__.load({
           }
         })()
         return () => { cancelled = true }
-      }, [info, openSession, refreshSessions])
+      }, [info, busy, kickoff, openSession, refreshSessions])
 
       const newSession = useCallback(async () => {
         // 有一轮在跑也能新建：本地这条流收掉就行，宿主会把它跑完并存进原会话。
@@ -5380,12 +5388,18 @@ window.__ModuleLoader__.load({
         setTimeout(restore, 60)
       }, [])
 
+      /** 生成文件的下载地址：技能脚本产物用 ref 指向原路径，普通导出用文件名。 */
+      const fileHref = useCallback((file) => {
+        const query = `name=${encodeURIComponent(file?.name ?? '')}${file?.ref ? `&ref=${encodeURIComponent(file.ref)}` : ''}`
+        return new URL(`choerodon/companion/export/download?${query}`, document.baseURI).href
+      }, [])
+
       /** 让宿主用本机默认程序打开导出的文件（Excel/WPS），编辑后保存即写回原文件。 */
-      const openExport = useCallback(async (name) => {
+      const openExport = useCallback(async (name, ref) => {
         setLocalError('')
         keepScroll()
         try {
-          const data = await api('/companion/export/open', { body: { name } })
+          const data = await api('/companion/export/open', { body: { name, ...(ref ? { ref } : {}) } })
           flash(`已交给本机默认程序打开：${data?.path || name}`)
         } catch (error) {
           setLocalError(error?.message || '打不开这个文件')
@@ -5394,11 +5408,11 @@ window.__ModuleLoader__.load({
         }
       }, [flash, keepScroll])
 
-      const revealExport = useCallback(async (name) => {
+      const revealExport = useCallback(async (name, ref) => {
         setLocalError('')
         keepScroll()
         try {
-          const data = await api('/companion/export/reveal', { body: { name } })
+          const data = await api('/companion/export/reveal', { body: { name, ...(ref ? { ref } : {}) } })
           flash(`已打开文件夹：${data?.folder || data?.path || 'exports'}`)
         } catch (error) {
           // 窗口打不开时至少把路径放进剪贴板，用户能直接粘到资源管理器地址栏。
@@ -5479,7 +5493,7 @@ window.__ModuleLoader__.load({
                   ready: true,
                 }))
               } else if (event.t === 'skill') {
-                patchLast((row) => { row.skillName = event.name })
+                patchLast((row) => { row.skillName = event.name; row.skillVersion = event.version ?? row.skillVersion ?? '' })
               } else if (event.t === 'delta') {
                 patchLast((row) => { row.text += event.text })
               } else if (event.t === 'tool') {
@@ -5493,7 +5507,7 @@ window.__ModuleLoader__.load({
               } else if (event.t === 'file') {
                 patchLast((row) => {
                   row.tools = row.tools.map((tool) => (tool.id === event.id
-                    ? { ...tool, file: { name: event.name, label: event.label, rows: event.rows, columns: event.columns } }
+                    ? { ...tool, file: { name: event.name, label: event.label, rows: event.rows, columns: event.columns, ...(event.ref ? { ref: event.ref } : {}), ...(event.source ? { source: event.source } : {}) } }
                     : tool))
                 })
               } else if (event.t === 'tool-result') {
@@ -5514,6 +5528,8 @@ window.__ModuleLoader__.load({
           const list = await refreshSessions().catch(() => null)
           const current = Array.isArray(list) ? list.find((row) => row.id === sessionId) : null
           if (current?.title) setTitle(current.title)
+          // 兜底：流式增量若没画出来，结束后把落盘内容读回来，不用手动切会话。
+          if (activeSession) await openSession(activeSession).catch(() => null)
         } catch (error) {
           // 主动切走/删会话：本地流安静收掉，不写「已停止」也不弹错（宿主还在跑）。
           if (detachRef.current) {
@@ -5536,7 +5552,7 @@ window.__ModuleLoader__.load({
           abortRef.current = null
           setBusy(false)
         }
-      }, [busy, messages, patchLast, refreshSessions, sessionId, skills, skillCode])
+      }, [busy, messages, openSession, patchLast, refreshSessions, sessionId, skills, skillCode])
 
       /**
        * 一键开工：宿主建会话并直接跑第一轮，这里只负责把事件流画出来。
@@ -5556,6 +5572,7 @@ window.__ModuleLoader__.load({
           : `请处理工作项 ${issueNum}${summary ? `（${summary}）` : ''}：先读工作项详情与截图，再按需要产出结果。`)
         const controller = new AbortController()
         abortRef.current = controller
+        let activeId = ''
         setBusy(true)
         setLocalError('')
         setMessages([
@@ -5593,10 +5610,13 @@ window.__ModuleLoader__.load({
               let event
               try { event = JSON.parse(line.slice(5).trim()) } catch { continue }
               if (event.t === 'session') {
+                activeId = event.id
                 setSessionId(event.id)
                 setTitle(event.title || '')
                 setSessionBinding({ issue: task.issue ?? null, skill: task.skill ?? null })
                 try { localStorage.setItem(LAST_STORE, event.id) } catch {}
+                // 会话刚建好就把列表刷新出来，左侧立刻能看到历史会话。
+                refreshSessions().catch(() => null)
               } else if (event.t === 'meta') {
                 setInfo((previous) => ({
                   ...(previous ?? {}),
@@ -5607,7 +5627,7 @@ window.__ModuleLoader__.load({
                   ready: true,
                 }))
               } else if (event.t === 'skill') {
-                patchLast((row) => { row.skillName = event.name })
+                patchLast((row) => { row.skillName = event.name; row.skillVersion = event.version ?? row.skillVersion ?? '' })
               } else if (event.t === 'delta') {
                 patchLast((row) => { row.text += event.text })
               } else if (event.t === 'tool') {
@@ -5621,7 +5641,7 @@ window.__ModuleLoader__.load({
               } else if (event.t === 'file') {
                 patchLast((row) => {
                   row.tools = row.tools.map((tool) => (tool.id === event.id
-                    ? { ...tool, file: { name: event.name, label: event.label, rows: event.rows, columns: event.columns } }
+                    ? { ...tool, file: { name: event.name, label: event.label, rows: event.rows, columns: event.columns, ...(event.ref ? { ref: event.ref } : {}), ...(event.source ? { source: event.source } : {}) } }
                     : tool))
                 })
               } else if (event.t === 'tool-result') {
@@ -5639,6 +5659,8 @@ window.__ModuleLoader__.load({
           }
           patchLast((row) => { row.streaming = false })
           await refreshSessions().catch(() => null)
+          // 兜底：就算流式增量没画出来，结束后也把宿主落盘的最终内容读回来，不用手动切会话。
+          if (activeId) await openSession(activeId).catch(() => null)
         } catch (error) {
           if (detachRef.current) {
             detachRef.current = false
@@ -5660,7 +5682,7 @@ window.__ModuleLoader__.load({
           abortRef.current = null
           setBusy(false)
         }
-      }, [busy, patchLast, refreshSessions])
+      }, [busy, openSession, patchLast, refreshSessions])
 
       /**
        * 从工作项抽屉过来的「一键开工」：页签挂载时触发一次。
@@ -5676,6 +5698,64 @@ window.__ModuleLoader__.load({
         onKickoffHandled?.()
         // eslint-disable-next-line react-hooks/exhaustive-deps
       }, [])
+
+      /** 当前会话这一轮是不是还在跑（本地流或后台）。 */
+      const currentRunning = sessions.some((row) => row.id === sessionId && row.running)
+
+      /**
+       * 进度追平：宿主每 1.2 秒把「生成到一半」的草稿落盘。
+       * - 本地有流时（busy）：每 3 秒兜底一次，防 SSE 被缓冲；
+       * - 切走再回来（后台跑、本地没流）：每 1.5 秒追一次，照样能边生成边看到内容。
+       */
+      useEffect(() => {
+        if (!sessionId || (!busy && !currentRunning)) return undefined
+        const timer = setInterval(async () => {
+          try {
+            const value = await api(`/companion/sessions/get?id=${encodeURIComponent(sessionId)}`)
+            const persisted = Array.isArray(value?.session?.messages) ? value.session.messages : []
+            const last = persisted[persisted.length - 1]
+            if (!last || last.role !== 'assistant') return
+            const tools = (Array.isArray(last.tools) ? last.tools : []).map((tool, index) => ({
+              id: `p-${index}`,
+              label: tool.label,
+              summary: tool.summary,
+              ok: tool.ok,
+              ...(tool.image ? { image: tool.image } : {}),
+              ...(tool.file ? { file: tool.file } : {}),
+            }))
+            setMessages((rows) => {
+              const nextText = String(last.text ?? '')
+              const lastLocal = rows[rows.length - 1]
+              if (!lastLocal || lastLocal.role !== 'assistant') {
+                // 本地只有提问：补一个「正在生成」的气泡，接着往下追。
+                return [...rows, {
+                  id: `a-live-${Date.now()}`,
+                  role: 'assistant',
+                  text: nextText,
+                  tools,
+                  streaming: true,
+                  skillName: last.skillName ?? '',
+                  skillVersion: last.skillVersion ?? '',
+                }]
+              }
+              const textGrew = nextText.length > String(lastLocal.text ?? '').length
+              const toolsGrew = tools.length > (Array.isArray(lastLocal.tools) ? lastLocal.tools.length : 0)
+              if (!textGrew && !toolsGrew) return rows
+              const next = rows.slice()
+              next[next.length - 1] = {
+                ...lastLocal,
+                text: nextText,
+                tools: toolsGrew ? tools : lastLocal.tools,
+                streaming: true,
+                skillName: lastLocal.skillName || last.skillName || '',
+                skillVersion: lastLocal.skillVersion || last.skillVersion || '',
+              }
+              return next
+            })
+          } catch {}
+        }, busy ? 3000 : 1500)
+        return () => clearInterval(timer)
+      }, [busy, currentRunning, sessionId])
 
       /**
        * 有会话在后台跑时每 3 秒看一眼。跑完了就把当前会话重新读出来——
@@ -5698,8 +5778,6 @@ window.__ModuleLoader__.load({
         '最近有哪些新分给我的工作项？',
       ]), [])
       const pickedSkill = skills.find((row) => row.code === skillCode) ?? null
-      /** 当前会话这一轮是不是还在后台跑（切走再回来时可以看出来）。 */
-      const currentRunning = sessions.some((row) => row.id === sessionId && row.running)
       /** 后台在跑、本地没有流：界面要显示「正在生成」并给出停止按钮。 */
       const watchingRun = currentRunning && !busy
       const lastMessage = messages.length ? messages[messages.length - 1] : null
@@ -5891,33 +5969,54 @@ window.__ModuleLoader__.load({
                       'div',
                       { className: 'c7n-cmp-bubble' },
                       row.role === 'assistant' && row.skillName
-                        ? h('div', { className: 'c7n-cmp-skilltag' }, `技能：${row.skillName}`)
+                        ? h('div', { className: 'c7n-cmp-skilltag' }, `技能：${row.skillName}${row.skillVersion ? ` v${row.skillVersion}` : ''}`)
                         : null,
                       row.role === 'assistant' && row.tools?.length
                         ? h(
                             'div',
                             { className: 'c7n-cmp-tools' },
-                            row.tools.map((tool) =>
-                              h(
-                                'div',
-                                { key: tool.id, className: 'c7n-cmp-toolwrap' },
-                                h(
+                            (() => {
+                              // 同一份文件可能被跑了两次脚本（各自一条工具记录）：按 source/文件名|行数去重，
+                              // 工具条里的「下载」小链接只留一处。
+                              const seenInline = new Set()
+                              return row.tools.map((tool) => {
+                                const inlineKey = tool.file?.name
+                                  ? String(tool.file.source || `${tool.file.name}|${tool.file.rows ?? ''}`)
+                                  : ''
+                                const duplicateInline = inlineKey ? seenInline.has(inlineKey) : false
+                                if (inlineKey) seenInline.add(inlineKey)
+                                return h(
                                   'div',
-                                  {
-                                    className: `c7n-cmp-tool${tool.ok === true ? ' c7n-cmp-tool--ok' : tool.ok === false ? ' c7n-cmp-tool--bad' : ''}`,
-                                  },
-                                  h('b', null, tool.label),
-                                  h('span', null, tool.summary || ''),
-                                ),
-                                tool.image?.attachmentId
-                                  ? h('img', {
-                                      className: 'c7n-cthumb',
-                                      alt: '截图',
-                                      src: new URL(`choerodon/companion/image?id=${encodeURIComponent(tool.image.attachmentId)}`, document.baseURI).href,
-                                    })
-                                  : null,
-                              ),
-                            ),
+                                  { key: tool.id, className: 'c7n-cmp-toolwrap' },
+                                  h(
+                                    'div',
+                                    {
+                                      className: `c7n-cmp-tool${tool.ok === true ? ' c7n-cmp-tool--ok' : tool.ok === false ? ' c7n-cmp-tool--bad' : ''}`,
+                                    },
+                                    h('b', null, tool.label),
+                                    h('span', null, tool.summary || ''),
+                                    tool.file && !duplicateInline
+                                      ? h(
+                                          'a',
+                                          {
+                                            className: 'c7n-cfile',
+                                            href: fileHref(tool.file),
+                                            download: tool.file.label || tool.file.name,
+                                          },
+                                          `下载 ${tool.file.label || 'xlsx'}${tool.file.rows ? `（${tool.file.rows} 行）` : ''}`,
+                                        )
+                                      : null,
+                                  ),
+                                  tool.image?.attachmentId
+                                    ? h('img', {
+                                        className: 'c7n-cthumb',
+                                        alt: '截图',
+                                        src: new URL(`choerodon/companion/image?id=${encodeURIComponent(tool.image.attachmentId)}`, document.baseURI).href,
+                                      })
+                                    : null,
+                                )
+                              })
+                            })(),
                           )
                         : null,
                       row.role === 'assistant'
@@ -5933,7 +6032,19 @@ window.__ModuleLoader__.load({
                         ? h(
                             'div',
                             { className: 'c7n-cmp-files' },
-                            row.tools.filter((tool) => tool.file?.name).map((tool) =>
+                            (() => {
+                              // 同一份文件被跑了两次脚本时，两条工具记录的 source（或 文件名|行数）相同：只留一张卡片。
+                              const seen = new Set()
+                              const list = []
+                              for (const tool of row.tools) {
+                                if (!tool.file?.name) continue
+                                const key = String(tool.file.source || `${tool.file.name}|${tool.file.rows ?? ''}`)
+                                if (seen.has(key)) continue
+                                seen.add(key)
+                                list.push(tool)
+                              }
+                              return list
+                            })().map((tool) =>
                               h(
                                 'div',
                                 { key: `file-${tool.id}`, className: 'c7n-cmp-file' },
@@ -5954,17 +6065,17 @@ window.__ModuleLoader__.load({
                                     small: true,
                                     primary: true,
                                     title: '用本机 Excel/WPS 打开，改完直接保存就是这份文件',
-                                    onClick: () => openExport(tool.file.name),
+                                    onClick: () => openExport(tool.file.name, tool.file.ref),
                                   }, '打开'),
                                   h('a', {
                                     className: 'c7n-btn c7n-btn--sm',
-                                    href: new URL(`choerodon/companion/export/download?name=${encodeURIComponent(tool.file.name)}`, document.baseURI).href,
+                                    href: fileHref(tool.file),
                                     download: tool.file.name,
                                   }, '下载'),
                                   h(Button, {
                                     small: true,
                                     title: '在资源管理器里打开 exports 文件夹',
-                                    onClick: () => revealExport(tool.file.name),
+                                    onClick: () => revealExport(tool.file.name, tool.file.ref),
                                   }, '文件夹'),
                                 ),
                               ),

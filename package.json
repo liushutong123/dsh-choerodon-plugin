@@ -1,6 +1,6 @@
 {
   "name": "dsh-choerodon",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "type": "module",
   "description": "猪齿鱼（Choerodon）账号、项目上下文、任务看板（筛选/搜索/评论/工时/附件/子任务/关联/建单）、会话工作方式约定、测试环境管理（Redis 密码与库号、数据库）、AI 伙伴，以及模型接入",
   "author": "shutong.liu@hand-china.com",
