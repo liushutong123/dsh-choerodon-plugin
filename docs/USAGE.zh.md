@@ -153,7 +153,10 @@ reconcile 按 kind 回查：状态看当前 statusId，评论翻页找 marker
 
 `choerodon_asset` 操作本机 Git 仓库，用来放项目规范、记忆、共享产物。
 
-**默认不启用**，要在插件配置里指定仓库根：
+仓库根按这个顺序取：工具参数 `path` → 插件配置 `assetRepoPath` → 环境变量 `DSH_AGENTS_HOME`。
+三条都空就不启用。装了规则/记忆仓库的人一般已经设了 `DSH_AGENTS_HOME`，不用再配。
+
+也可以在插件配置里指定别的仓库：
 
 ```json
 {

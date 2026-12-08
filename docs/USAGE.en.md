@@ -156,7 +156,11 @@ Stored at `$DSH_HOME/choerodon-harness/memory/<issue>.json` (mode 0600).
 
 `choerodon_asset` operates a local Git repository for project rules, memory, and shared artifacts.
 
-**Disabled by default.** Point it at a repository in the plugin config:
+The repository root is resolved in this order: tool argument `path` → plugin config `assetRepoPath` →
+environment variable `DSH_AGENTS_HOME`. If all three are empty the feature stays off. Anyone who already keeps
+a shared rules/memory repository usually has `DSH_AGENTS_HOME` set and needs no extra configuration.
+
+You can also point it at another repository in the plugin config:
 
 ```json
 {

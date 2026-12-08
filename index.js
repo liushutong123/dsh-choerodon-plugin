@@ -40,9 +40,9 @@ const DEFAULTS = {
   llmRowId: 'llm-pi-ai',
   proxyTitle: 'DSH 模型代理',
   /**
-   * 本机资产仓库根目录。服务端的 asset-repo 接口在内网环境不通，
-   * 改成本机已有的 Git 仓库承担资产角色。默认空：不配置就不启用 choerodon_asset，
-   * 避免把某个人的目录写死成所有人的默认值。
+   * 本机资产仓库根目录。服务端的 asset-repo 接口在内网环境不通，改成本机 Git 仓库承担资产角色。
+   * 解析顺序：工具参数 path → 这项配置 → 环境变量 DSH_AGENTS_HOME（装了这个仓库的人不用再配）。
+   * 三条都空就不启用 choerodon_asset，避免把某个人的目录写死成所有人的默认值。
    */
   assetRepoPath: '',
 }
@@ -8403,8 +8403,14 @@ export function apply(ctx, config) {
       output: { schema: { type: 'object' }, render: (_args, value) => textOutput(value) },
       async execute(args) {
         await plugin.ready
-        const dir = String(args?.path ?? plugin.config.assetRepoPath ?? '').trim()
-        if (!dir) throw new Error('没有配置资产仓库目录：传 path，或在插件配置里设 assetRepoPath')
+        // 优先用调用方给的仓库；否则用配置；再否则用 DSH_AGENTS_HOME（装了规则库的人免配）
+        const dir = String(args?.path ?? plugin.config.assetRepoPath ?? process.env.DSH_AGENTS_HOME ?? '').trim()
+        if (!dir) {
+          throw new Error(
+            '没有可用的资产仓库：传 path，或在插件配置里设 assetRepoPath，'
+              + '或者设置环境变量 DSH_AGENTS_HOME 指向你的规则/记忆仓库',
+          )
+        }
         const action = String(args?.action ?? '')
         if (action === 'status') return assetStatus(dir)
         if (action === 'pull') return assetPull(dir)
