@@ -1,8 +1,8 @@
 {
   "name": "dsh-choerodon",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "type": "module",
-  "description": "猪齿鱼（Choerodon）账号、项目上下文、任务看板（筛选/搜索/评论/工时/附件/子任务/关联/建单）、会话工作方式约定、测试环境管理（Redis 密码与库号、数据库）、AI 伙伴，以及模型接入",
+  "description": "猪齿鱼（Choerodon）账号、项目上下文、任务看板、工作项全链路、会话工作方式约定、完成复核与交付写回（幂等三段式）、任务记忆、开发记录、本机资产仓库、测试环境管理、AI 伙伴与模型接入",
   "author": "shutong.liu@hand-china.com",
   "license": "Apache-2.0",
   "icon": "icon.svg",
@@ -35,12 +35,17 @@
   "files": [
     "index.js",
     "client.js",
+    "lib",
     "cordis.patch.yml",
     "locale",
     "docs",
     "icon.svg",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "devcheck.js",
+    "generate-spec.mjs",
+    "devcheck",
+    "tests"
   ],
   "dsh": {
     "bundle": {

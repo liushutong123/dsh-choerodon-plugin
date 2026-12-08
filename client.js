@@ -1912,6 +1912,9 @@ window.__ModuleLoader__.load({
       const [testEnvs, setTestEnvs] = useState([])
       const [testEnvId, setTestEnvId] = useState('')
       const [modifyFrontend, setModifyFrontend] = useState(false)
+      // 交付两个开关：先复核再交付、复核通过直接写回工作项。默认都关，勾了才改变行为。
+      const [reviewCompletion, setReviewCompletion] = useState(false)
+      const [autoDeliver, setAutoDeliver] = useState(false)
 
       useEffect(() => {
         api('/test-environments')
@@ -2313,6 +2316,28 @@ window.__ModuleLoader__.load({
               }),
               h('span', { style: { color: TOKEN.muted, fontSize: 12 } }, '允许修改前端代码（不选则只输出接口修改文档）'),
             ),
+            h(
+              'div',
+              { style: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 8 } },
+              h('input', {
+                type: 'checkbox',
+                checked: reviewCompletion,
+                onChange: (event) => setReviewCompletion(event.target.checked),
+                style: { width: 15, height: 15, accentColor: TOKEN.accent, cursor: 'pointer' },
+              }),
+              h('span', { style: { color: TOKEN.muted, fontSize: 12 } }, '完成复核（说“做完了”之前先跑证据核验，没有真实验证不算完成）'),
+            ),
+            h(
+              'div',
+              { style: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 } },
+              h('input', {
+                type: 'checkbox',
+                checked: autoDeliver,
+                onChange: (event) => setAutoDeliver(event.target.checked),
+                style: { width: 15, height: 15, accentColor: TOKEN.accent, cursor: 'pointer' },
+              }),
+              h('span', { style: { color: TOKEN.muted, fontSize: 12 } }, '复核通过后自动写回工作项（发交付评论 / 改状态，不再逐次问我）'),
+            ),
           ),
           h(
             'div',
@@ -2340,6 +2365,8 @@ window.__ModuleLoader__.load({
                     advanceStatus,
                     testEnvId,
                     modifyFrontend,
+                    reviewCompletion,
+                    autoDeliver,
                   }),
               },
               creating ? '正在处理…' : fixed ? '开启会话' : '创建分支、上下文与会话',
@@ -3798,6 +3825,8 @@ window.__ModuleLoader__.load({
       /** 建单前先传的附件：先传到工作项再挂（实际是先建单再补传，见 submit 注释）。 */
       const [files, setFiles] = useState([])
       const [fileError, setFileError] = useState('')
+      /** 建完顺带跑业务自测：只决定建完之后要不要调 /selfcheck，不影响建单本身。 */
+      const [withSelfCheck, setWithSelfCheck] = useState(false)
       /* 模块 / 冲刺 / 报告人：数据来自 /dict，取不到就留空，不挡建单。 */
       const [dict, setDict] = useState(null)
       const [componentPick, setComponentPick] = useState('')
@@ -3852,6 +3881,7 @@ window.__ModuleLoader__.load({
           // 第二个按钮：建完直接打开新单的详情，不用再去看板里找。
           andOpen === true,
           files,
+          withSelfCheck,
         )
 
       return h(
@@ -4022,6 +4052,16 @@ window.__ModuleLoader__.load({
               placeholder: draft?.mode === 'copy' ? '沿用来源单的描述，可以改' : '补充背景、复现步骤或验收口径',
               className: 'c7n-textarea',
             }),
+          ),
+          h(
+            'label',
+            { style: { display: 'flex', alignItems: 'center', gap: 6, marginBottom: 10, color: TOKEN.muted, fontSize: 12 } },
+            h('input', {
+              type: 'checkbox',
+              checked: withSelfCheck,
+              onChange: (event) => setWithSelfCheck(event.target.checked),
+            }),
+            h('span', null, '建完顺带跑业务自测（只回结论，不生成测试报告）'),
           ),
           error ? h('div', { className: 'c7n-banner c7n-banner--error' }, error) : null,
           h(
@@ -4231,7 +4271,7 @@ window.__ModuleLoader__.load({
       }, [setError])
 
       const submitCreate = useCallback(
-        async (payload, andOpen = false, attachments = []) => {
+        async (payload, andOpen = false, attachments = [], withSelfCheck = false) => {
           setNewBusy(true)
           setNewError('')
           try {
@@ -4264,6 +4304,16 @@ window.__ModuleLoader__.load({
             setCreateDialog(null)
             setOpenId(null)
             load(mine, epicSel, userSel)
+            // 勾了「建完顺带跑业务自测」：单已经建成，自测只是附加结论，
+            // 跑不起来也不回滚、不挡建单，只在提示条上说清原因。
+            if (withSelfCheck && (created?.issueId || created?.id)) {
+              try {
+                const check = await api('/selfcheck', { body: { issueId: String(created.issueId || created.id) } })
+                setNotice(`${created.num} 已创建；业务自测：${check.line}`)
+              } catch (failure) {
+                setNotice(`${created.num} 已创建；业务自测没跑起来：${failure.message}`)
+              }
+            }
             // 「复制并打开」：建完直接把新单的详情拉出来，不用再看板里翻。
             if (andOpen && (created?.issueId || created?.id)) {
               const newId = String(created.issueId || created.id)
@@ -4388,6 +4438,8 @@ window.__ModuleLoader__.load({
                 advanceStatus: payload.advanceStatus !== false,
                 testEnvId: payload.testEnvId || '',
                 modifyFrontend: payload.modifyFrontend === true,
+                reviewCompletion: payload.reviewCompletion === true,
+                autoDeliver: payload.autoDeliver === true,
               },
             })
             setWorktree(result)

@@ -14,6 +14,12 @@ import { existsSync, openSync, closeSync, unlinkSync, statSync, appendFileSync, 
 import { hostname, homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { execFile } from 'node:child_process'
+import { listSpecs, loadSpec, planSelfCheck, runSelfCheck, saveSpec } from './devcheck.js'
+import { MEMORY_FIELDS, activeGoal, addEvidence, applyUpdate, changeGoal, loadMemory, memoryKey, memoryPrompt, saveMemory } from './lib/memory.js'
+import { DeliveryLedger, commitWrite, pendingWrites, prepareWrite, reconcileWrite } from './lib/delivery.js'
+import { inlineOrSave, readOutput } from './lib/outputs.js'
+import { pull as assetPull, pushCommitted as assetPush, readRepoFile, status as assetStatus } from './lib/assets.js'
+import { reviewCompletion } from './lib/review.js'
 
 const OPENAI_ROUTE = 'choerodon'
 const ANTHROPIC_ROUTE = 'choerodon-anthropic'
@@ -33,6 +39,12 @@ const DEFAULTS = {
   tokenSecret: 'secret',
   llmRowId: 'llm-pi-ai',
   proxyTitle: 'DSH 模型代理',
+  /**
+   * 本机资产仓库根目录。服务端的 asset-repo 接口在内网环境不通，
+   * 改成本机已有的 Git 仓库承担资产角色。默认空：不配置就不启用 choerodon_asset，
+   * 避免把某个人的目录写死成所有人的默认值。
+   */
+  assetRepoPath: '',
 }
 
 const DEFAULT_CONTEXT = 131072
@@ -1928,7 +1940,7 @@ export class ChoerodonPlugin {
    * 顺手把这条绑定清掉，别让它一直指着一个死 id。</p>
    *
    * <p>固定分支模式多个工作项共用同一条分支，历史上 worktrees 里会留下别的
-   * 工作项串进来的记录（jzjf-129629 挂着 jzjf-129603 的会话）；取「最新一条属于
+   * 工作项串进来的记录（PROJ-1001 挂着 PROJ-1002 的会话）；取「最新一条属于
    * 本工作项的记录」而不是「最新一条含本 issueId 的记录」防串号，见
    * createIssueSession 里 sessionKeyOf 的修复（2026-12-03）。</p>
    */
@@ -4163,7 +4175,7 @@ export class ChoerodonPlugin {
 
     // 串号清理：固定分支模式下 2026-12-03 之前的记账键是「仓库|分支」，同一条
     // 固定分支（如 uat-24892）上后建的工作项会捡走先建工作项的会话，worktrees
-    // 里留下跨工作项的引用（jzjf-129629 挂着 jzjf-129603 的会话）。新会话落定后，
+    // 里留下跨工作项的引用（PROJ-1001 挂着 PROJ-1002 的会话）。新会话落定后，
     // 把其它工作项记录里指向本会话的串号引用摘掉——分支本身不动，只清账。
     this.state.worktrees = (this.state.worktrees ?? [])
       .map((item) => (item?.sessionId === liveSessionId && String(item.issueId ?? '') !== String(detail.detail.id ?? issueNum)
@@ -4235,7 +4247,7 @@ export class ChoerodonPlugin {
    *
    * <p>2026-12-03 之前只有 `仓库|分支`——固定分支模式（如 uat-24892）下多个工作项
    * 共用同一条分支，后建的问题直接捡走先建问题的会话，点「打开会话」跳进别人
-   * 的对话（jzjf-129629 打开的是 jzjf-129603 的会话，state.json 时间线可证）。
+   * 的对话（PROJ-1001 打开的是 PROJ-1002 的会话，state.json 时间线可证）。
    * worktree 模式分支名自带编号不受影响，加 issueNum 只让固定分支模式各归各。</p>
    *
    * <p>键里保留分支：同一工作项在固定分支上就地开发是同一摊活，复用会话是对的；
@@ -4490,11 +4502,13 @@ export class ChoerodonPlugin {
     return { ok: true }
   }
 
-  /** 把建会话传入的选项归一：测试环境 id、是否改前端。缺值有默认值。 */
+  /** 把建会话传入的选项归一：测试环境 id、是否改前端、是否复核、是否自动写回。缺值有默认值。 */
   promptOptionsOf(input = {}) {
     return {
       testEnvId: String(input.testEnvId ?? '').trim(),
       modifyFrontend: input.modifyFrontend === true,
+      reviewCompletion: input.reviewCompletion === true,
+      autoDeliver: input.autoDeliver === true,
     }
   }
 
@@ -4508,6 +4522,8 @@ export class ChoerodonPlugin {
       '1. 动手前先输出详细的设计/修改文档，等我确认后再开发；有不明确的地方先问我，直到 100% 明确。',
       '2. 需要测试数据时自己造，不要停下来问我要数据。',
       '3. 只要涉及前端改动，必须先输出接口修改文档；是否真的改前端按下面的选项执行。',
+      '4. Git 只做本地改动：不要 git add、不要 git commit、不要 git push，也不要替我建提交。'
+        + '只有我明确说「提交」「推上去」时才执行，执行前先说清动哪个仓库、哪条分支、会不会带未提交的改动。',
     ]
     if (promptOptions.testEnvId) {
       const env = await this.plainTestEnv(promptOptions.testEnvId)
@@ -4529,6 +4545,16 @@ export class ChoerodonPlugin {
     lines.push(promptOptions.modifyFrontend
       ? '【前端改动】允许修改前端代码，前端仓库在 cd .. 的 hfins-front 目录。'
       : '【前端改动】只输出接口修改文档，不修改任何前端代码。')
+    lines.push(promptOptions.reviewCompletion
+      ? '【完成复核】本次开启复核。在说「做完了」之前先调 choerodon_review_completion，'
+        + '把这一轮真实跑过的命令与退出码、产出文件路径一起传进去；返回 decision=pending 时不得声称完成，'
+        + '按 blockers 补齐，补不齐就如实说明剩下哪一步没做。'
+      : '【完成复核】本次未开启复核。仍然不认计划、自述与只读浏览作为完成依据，但不额外跑复核步骤。')
+    lines.push(promptOptions.autoDeliver
+      ? '【交付写回】复核通过（decision=complete 且 publishWorkItem=true）后，直接调 choerodon_deliver：'
+        + '先 action=prepare 传 issue 与交付正文，再 action=commit 传 writeId；返回 uncertain 时只调 action=reconcile，不要重试。'
+        + '不需要再问我一次。'
+      : '【交付写回】只在用户明确要求写回时调 choerodon_deliver；没授权就不要代为发评论或流转状态。')
     return lines
   }
 
@@ -5071,6 +5097,24 @@ async function dispatch(plugin, req, res) {
   if (method === 'POST' && path === '/test-environments/check') {
     const body = await readBody(req)
     return replyJson(res, 200, await plugin.checkTestEnv(body?.id, body?.checks))
+  }
+  // 建单弹窗勾了「建完顺带跑业务自测」时走这里：不经过模型，直接跑 spec 里的断言。
+  if (method === 'POST' && path === '/selfcheck') {
+    const body = await readBody(req)
+    const conf = readSettings().selfCheck || {}
+    const specDir = conf.specDir || join(dataDir(), 'devcheck')
+    const specFile = body?.spec ? join(specDir, body.spec) : listSpecs(specDir)[0]
+    if (!specFile) {
+      return replyJson(res, 200, { verdict: 'UNVERIFIED', line: '没有可用的 spec，先在 devcheck 里 save 一份', issueId: body?.issueId })
+    }
+    const summary = await runSelfCheck(loadSpec(specFile), {
+      logPath: join(dataDir(), 'devcheck.log'),
+      cwd: conf.cwd || process.cwd(),
+      baseUrl: conf.baseUrl,
+      uiScript: conf.uiScript,
+      allowShell: conf.allowShell === true,
+    })
+    return replyJson(res, 200, { ...summary, line: summary.line, issueId: body?.issueId })
   }
   if (method === 'GET' && path === '/companion/info') return replyJson(res, 200, plugin.companionInfo())
   if (method === 'GET' && path === '/skills') {
@@ -5693,11 +5737,12 @@ ChoerodonPlugin.prototype.companionSystemPrompt = function companionSystemPrompt
     '1. 只用中文回答。先给结论，再给必要的细节；用短列表，不要长篇大论。',
     '2. 项目里的事实（任务、状态、经办人、工时、评论、操作记录、字典）必须先调用工具查，不许凭记忆编；查不到就直说查不到。',
     '3. 只有用户明确要求时才改数据（改状态、改经办人、写评论、建单、登记工时、改预估）。一次只做被要求的那件事，做完复述「编号 + 新状态 / 新内容」。',
-    '4. 用户给的是工作项编号（如 PROJ-123）就直接用；没给就先 choerodon_board 或 choerodon_search 找，别猜编号。',
-    '5. 工具报错要如实说明原因，不要假装成功，也不要换参数重复同一个失败调用。',
-    '6. 删除工作项、建 Git 分支这类动作不归你做：告诉用户在面板对应位置自己操作。',
-    '7. 用户从工作项一键开工时，要求已经说清；按技能一路做完再回答，不要中途反问「要不要生成 Excel」。',
-    '8. 用 choerodon_export_excel 生成文件后，回答里必须写明「已生成 Excel：<文件名>」，并说明可在气泡里点下载卡片；',
+    '4. 业务自测是显式动作，只在两种情况下做：用户消息以「/自测」或「@自测」开头；或建单弹窗勾了「建完顺带跑业务自测」。其余情况不要主动自测，不要自己编测试用例，不要产出测试报告文件。',
+    '5. 用户给的是工作项编号（如 PROJ-123）就直接用；没给就先 choerodon_board 或 choerodon_search 找，别猜编号。',
+    '6. 工具报错要如实说明原因，不要假装成功，也不要换参数重复同一个失败调用。',
+    '7. 删除工作项、建 Git 分支这类动作不归你做：告诉用户在面板对应位置自己操作。',
+    '8. 用户从工作项一键开工时，要求已经说清；按技能一路做完再回答，不要中途反问「要不要生成 Excel」。',
+    '9. 用 choerodon_export_excel 生成文件后，回答里必须写明「已生成 Excel：<文件名>」，并说明可在气泡里点下载卡片；',
     '   用户追问时先看历史里有没有「已生成文件」，不要声称上一轮没生成。',
   ].join('\n')
 }
@@ -6150,7 +6195,7 @@ ChoerodonPlugin.prototype.companionSkillPrompt = function companionSkillPrompt(s
     '技能要求用脚本生成 Excel（如 scripts/generate_testcase_assets.py）时，用 run_skill_script 真的执行它，',
     '不要用 choerodon_export_excel 手工拼一份来冒充；脚本失败就把 exitCode 与 stderr 报给用户。',
     '脚本需要 CSV 文件时，把 CSV 全文放进 run_skill_script 的 inputFiles（path + content），不要要求用户手工建文件。',
-    '用户指定过产出目录（例如 E:\\Hand\\AI-Work-DS\\Choerodon）时，run_skill_script 必须把 cwd 传成那个目录；',
+    '用户指定过产出目录（例如项目下的某个子目录）时，run_skill_script 必须把 cwd 传成那个目录；',
     '不要省略 cwd 让它落到默认目录，也不要事后让用户自己搬文件。',
     'run_skill_script 已经成功产出文件后，不要对同一份输出再跑一遍脚本；要覆盖就带 --overwrite 跑同一条命令，',
     '否则会话里会出现两份一样的文件卡片。',
@@ -7478,7 +7523,7 @@ export function apply(ctx, config) {
           assignee: text(args?.assignee, 200),
           assigneeIds: Array.isArray(args?.assigneeIds) ? args.assigneeIds : [],
         })
-        return {
+        const payload = {
           mine: board.mine,
           epicFilter: board.epicFilter,
           epicNames: board.epicNames,
@@ -7502,6 +7547,9 @@ export function apply(ctx, config) {
             })),
           })),
         }
+        // 全量看板在真实项目上很容易上万条，超限就落盘，只回泳道摘要 + outputId。
+        const saved = await inlineOrSave(plugin.outputsDir(), `看板 · ${board.mine ? '我的' : '全部'}`, payload)
+        return saved.value
       },
     })
     register({
@@ -7727,12 +7775,14 @@ export function apply(ctx, config) {
       output: { schema: { type: 'object' }, render: (_args, value) => textOutput(value) },
       async execute(args) {
         await plugin.ready
-        return plugin.searchIssues({
+        const found = await plugin.searchIssues({
           keyword: args?.keyword,
           mine: args?.mine === true,
           page: args?.page,
           size: args?.size,
         })
+        const saved = await inlineOrSave(plugin.outputsDir(), `搜索 · ${text(args?.keyword, 60) || '最近工作项'}`, found)
+        return saved.value
       },
     })
     register({
@@ -7965,7 +8015,7 @@ export function apply(ctx, config) {
       parameters: {
         type: 'object',
         properties: {
-          issue: { type: 'string', description: '工作项 id 或编号，如 jzjf-124785' },
+          issue: { type: 'string', description: '工作项 id 或编号，如 PROJ-123' },
           index: { type: 'number', description: '第几张图（从 1 开始）；不传只列清单' },
         },
         required: ['issue'],
@@ -8003,6 +8053,393 @@ export function apply(ctx, config) {
         return plugin.exportTestCases({ csv: args?.csv, fileName: args?.fileName, sheetName: args?.sheetName })
       },
     })
+    register({
+      name: 'choerodon_selfcheck',
+      description:
+        '业务自测：判断「这个单/这次改的东西能不能走通」，只回结论，不生成测试报告。' +
+        '仅在用户消息以「/自测」「@自测」开头时调用；用户没这么写就不要主动调。' +
+        'plan=从 git diff 推出本次改动的接口/路由候选；run=按 spec 断言，回一行结论（PASS/FAIL + 首失 + 复现命令）；' +
+        'save=把这份 spec 落到 specDir 供下次回归。' +
+        'used for 用户输入 /自测、想确认改动是否可用、上线前跑一遍固定回归。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['plan', 'run', 'save'], description: 'plan / run / save' },
+          spec: { type: 'string', description: 'spec 文件名或绝对路径；run/save 用' },
+          only: { type: 'string', description: '只跑某条 check 的 id，失败重跑时用' },
+          base: { type: 'string', description: 'plan 用：diff 基线。WORK=未提交改动（默认），也可 HEAD~1' },
+          cwd: { type: 'string', description: '仓库根；不给就用 selfCheck.cwd，再不给用当前工作目录' },
+          specBody: { type: 'object', description: 'save 用：完整 spec 对象（name + checks）' },
+        },
+        required: ['action'],
+        additionalProperties: false,
+      },
+      output: { schema: { type: 'object' }, render: (_args, value) => textOutput(value) },
+      async execute(args) {
+        await plugin.ready
+        const conf = readSettings().selfCheck || {}
+        if (conf.enabled === false) {
+          return { verdict: 'DISABLED', hint: 'settings.json 里 selfCheck.enabled=false，先打开再自测' }
+        }
+        const specDir = conf.specDir || join(dataDir(), 'devcheck')
+        const logPath = join(dataDir(), 'devcheck.log')
+        const repo = args?.cwd || conf.cwd || process.cwd()
+
+        if (args?.action === 'plan') {
+          const plan = await planSelfCheck({ cwd: repo, base: args?.base || 'WORK' })
+          return { ...plan, next: '补完每条 expect 与 negative 后用 action=save 落成 spec' }
+        }
+
+        if (args?.action === 'run') {
+          // 带路径分隔符或盘符就当绝对路径，否则按 specDir 里的文件名找。
+          const specFile = args?.spec
+            ? (/[\\/:]/.test(args.spec) ? resolve(args.spec) : join(specDir, args.spec))
+            : listSpecs(specDir)[0]
+          if (!specFile) return { verdict: 'UNVERIFIED', hint: `没找到 spec：${specDir}` }
+          const summary = await runSelfCheck(loadSpec(specFile), {
+            only: args?.only,
+            logPath,
+            cwd: repo,
+            baseUrl: conf.baseUrl,
+            uiScript: conf.uiScript,
+            allowShell: conf.allowShell === true,
+          })
+          return { ...summary, file: specFile, line: summary.line }
+        }
+
+        if (args?.action === 'save') {
+          const spec = args?.specBody || (args?.spec ? loadSpec(args.spec) : undefined)
+          if (!spec) return { saved: false, hint: 'save 需要 specBody，或一份已存在的 spec 文件' }
+          return { saved: true, file: saveSpec(specDir, spec), hint: '下次直接 action=run spec=<文件名>' }
+        }
+
+        return { error: `未知 action：${args?.action}` }
+      },
+    })
+    /**
+     * 完成复核：把「做完了」变成可核对的结论。
+     * 证据由调用方从真实工具结果里抄，这里只校验成立条件，不采信自述。
+     */
+    register({
+      name: 'choerodon_review_completion',
+      description:
+        '交付前复核本轮是否真的完成：传进来这一轮跑过的命令与退出码、产出文件、完成的条目，' +
+        '拿回 decision=complete/pending 与直接可用的交付评论草稿。' +
+        '没有一条 exitCode=0 的真实验证、或有验证没复验通过时，只会给 pending。' +
+        'used for 开启「完成复核」的会话在说「做完了」之前自检，免得把计划当结果。',
+      parameters: {
+        type: 'object',
+        properties: {
+          issue: { type: 'string', description: '工作项编号或 id，用于回填交付正文。' },
+          checks: {
+            type: 'array',
+            description: '本轮真实跑过的验证：命令、说明、退出码。退出码必须抄真实结果。',
+            items: {
+              type: 'object',
+              properties: {
+                text: { type: 'string', description: '这次验证在验什么，如「npm test 全绿」。' },
+                command: { type: 'string', description: '实际执行的命令。' },
+                exitCode: { type: 'number', description: '真实退出码；没跑过就不要传这一项。' },
+              },
+            },
+          },
+          evidence: {
+            type: 'array',
+            description: '其它可核对证据：产物文件、提交、评论、接口返回文件。',
+            items: {
+              type: 'object',
+              properties: {
+                kind: { type: 'string', description: 'file / commit / comment / api / other' },
+                ref: { type: 'string', description: '路径、提交号、链接或接口地址' },
+                note: { type: 'string' },
+              },
+            },
+          },
+          completed: { type: 'array', items: { type: 'string' }, description: '本轮完成的内容，按用户要求说。' },
+          files: { type: 'array', items: { type: 'string' }, description: '本轮改动的关键文件。' },
+          publishWorkItem: { type: 'boolean', description: '用户明确说不要写回时传 false。' },
+        },
+        required: ['issue'],
+        additionalProperties: false,
+      },
+      output: { schema: { type: 'object' }, render: (_args, value) => textOutput(value) },
+      async execute(args) {
+        await plugin.ready
+        return reviewCompletion(args ?? {})
+      },
+    })
+
+    /**
+     * 交付写回三段式。prepare 锁基线，commit 才落库，uncertain 只许 reconcile。
+     */
+    register({
+      name: 'choerodon_deliver',
+      description:
+        '把交付结果写回猪齿鱼工作项，分三步，防重复：' +
+        'action=prepare 先锁住当前版本与状态并生成 writeId；action=commit 才真正发评论或流转状态；' +
+        '返回结果未知（uncertain）时只能用 action=reconcile 回查，不能重试。' +
+        'action=pending 列出还没核实的写回。评论自带幂等标记，重复提交会被回查挡住。' +
+        'used for 会话勾了「自动写回」或用户明确要求写回时交付成果。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['prepare', 'commit', 'reconcile', 'pending'], description: '走哪一步' },
+          issue: { type: 'string', description: '工作项编号或 id' },
+          kind: { type: 'string', enum: ['comment', 'status'], description: '写评论还是改状态，默认 comment' },
+          text: { type: 'string', description: '评论正文（markdown）或状态流转的审批说明' },
+          statusName: { type: 'string', description: 'kind=status 时的目标状态名，如「待测试」' },
+          version: { type: 'number', description: '可选：显式指定发起时的 objectVersionNumber，一般不传由 prepare 现取' },
+          expectedStatusId: { type: 'string', description: '可选：发起时的状态 id，用于发现别人改过状态' },
+          writeId: { type: 'string', description: 'commit / reconcile 必填：prepare 返回的 id' },
+          allowRetry: { type: 'boolean', description: 'reconcile 时用：用户已在线核对确认未生效，才允许解除阻塞' },
+        },
+        required: ['action', 'issue'],
+        additionalProperties: false,
+      },
+      output: { schema: { type: 'object' }, render: (_args, value) => textOutput(value) },
+      async execute(args) {
+        await plugin.ready
+        const action = String(args?.action ?? '')
+        const ledger = plugin.ledger()
+        const client = plugin.deliveryClient()
+        const issueId = await plugin.resolveIssueId(args?.issue)
+        if (action === 'pending') {
+          const writes = pendingWrites(ledger, issueId)
+          return {
+            issueId,
+            pending: writes.map((write) => ({ writeId: write.id, kind: write.kind, state: write.state, error: write.error })),
+            hint: writes.length
+              ? '这些写回结果未核实，先 reconcile 再决定下一步。'
+              : '没有未核实的写回。',
+          }
+        }
+        if (action === 'prepare') {
+          return prepareWrite(ledger, client, {
+            issueId,
+            kind: args?.kind,
+            text: args?.text,
+            version: args?.version,
+            expectedStatusId: args?.expectedStatusId,
+            statusName: args?.statusName,
+          })
+        }
+        if (action === 'commit') return commitWrite(ledger, client, { issueId, writeId: args?.writeId })
+        if (action === 'reconcile') {
+          return reconcileWrite(ledger, client, { issueId, writeId: args?.writeId, allowRetry: args?.allowRetry === true })
+        }
+        throw new Error(`未知 action：${action}`)
+      },
+    })
+
+    /** 分目标任务记忆：六类字段 + 目标台账 + 证据链。 */
+    register({
+      name: 'choerodon_task_memory',
+      description:
+        '维护当前任务的目标记忆，跨轮次不丢线索。action=update 更新当前目标；start 开始独立目标（保留工作项）；' +
+        'activate 用历史 goalId 恢复目标；complete 显式完成；pause 暂停；evidence 追加一条带来源的证据。' +
+        '数组字段是整组替换，不是追加。切换不等于完成。pinnedNotes 与 persistentConstraints 由人维护，工具改不了。' +
+        'used for 长任务记录决策、待办、跑过的验证，避免上下文压缩后重复劳动。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['update', 'start', 'activate', 'complete', 'pause', 'evidence'] },
+          issue: { type: 'string', description: '工作项编号；不传则用 default 这个通用账本' },
+          goal: { type: 'string', description: '当前目标，最多 2000 字' },
+          constraints: { type: 'array', items: { type: 'string' }, description: '本轮硬约束（用户要求、环境限制）' },
+          decisions: { type: 'array', items: { type: 'string' }, description: '已定决策与理由' },
+          completed: { type: 'array', items: { type: 'string' }, description: '已完成的事项' },
+          nextSteps: { type: 'array', items: { type: 'string' }, description: '还没做的下一步（只记用户要求的）' },
+          files: { type: 'array', items: { type: 'string' }, description: '关键文件' },
+          checks: { type: 'array', items: { type: 'string' }, description: '跑过的验证（命令 + 结果）' },
+          goalId: { type: 'string', description: 'activate 用：历史目标 id' },
+          evidence: {
+            type: 'object',
+            description: 'action=evidence 时必填',
+            properties: {
+              field: { type: 'string' },
+              outcome: { type: 'string', enum: ['passed', 'failed', 'observed'] },
+              text: { type: 'string' },
+              quote: { type: 'string', description: '用户原话或工具输出的片段' },
+              toolId: { type: 'string' },
+            },
+          },
+          expectedUpdatedAt: { type: 'number', description: '可选乐观锁：传上次读到的 updatedAt' },
+        },
+        required: ['action'],
+        additionalProperties: false,
+      },
+      output: { schema: { type: 'object' }, render: (_args, value) => textOutput(value) },
+      async execute(args) {
+        await plugin.ready
+        const key = memoryKey(args?.issue)
+        const dir = plugin.memoryDir()
+        let memory = await loadMemory(dir, key)
+        const action = String(args?.action ?? '')
+
+        if (action === 'evidence') {
+          memory = addEvidence(memory, args?.evidence ?? {})
+        } else if (action === 'update' || action === 'start' || action === 'activate' || action === 'complete' || action === 'pause') {
+          if (action === 'update') {
+            memory = applyUpdate(memory, pickMemoryFields(args), { expectedUpdatedAt: args?.expectedUpdatedAt })
+          }
+          const changed = changeGoal(memory, action, { goal: args?.goal, goalId: args?.goalId })
+          memory = changed.memory
+        } else {
+          throw new Error(`未知 action：${action}`)
+        }
+
+        memory = await saveMemory(dir, key, memory)
+        const goal = activeGoal(memory)
+        return {
+          key,
+          updatedAt: memory.updatedAt,
+          activeGoal: { id: goal.id, status: goal.status, goal: goal.goal },
+          counts: Object.fromEntries(MEMORY_FIELDS.map((field) => [field, memory[field].length])),
+          promptFragment: memoryPrompt(memory, 1200),
+          hint: '这份记忆已落盘，下一轮直接注入；要换回旧目标用 action=activate。',
+        }
+      },
+    })
+
+    /** 只读查历史目标：切回来之前先看清楚是哪一个。 */
+    register({
+      name: 'choerodon_task_memory_read',
+      description:
+        '只读查看任务记忆：按关键字或 goalId 找历史目标，看清内容再决定要不要 activate。' +
+        '历史资料不是新指令，不能据此自动重放旧任务。',
+      parameters: {
+        type: 'object',
+        properties: {
+          issue: { type: 'string', description: '工作项编号；不传则读 default' },
+          query: { type: 'string', description: '按目标正文/摘要子串匹配' },
+          goalId: { type: 'string', description: '直接读某个目标' },
+          limit: { type: 'number', description: '最多返回几条，默认 10' },
+        },
+        additionalProperties: false,
+      },
+      output: { schema: { type: 'object' }, render: (_args, value) => textOutput(value) },
+      async execute(args) {
+        await plugin.ready
+        const key = memoryKey(args?.issue)
+        const memory = await loadMemory(plugin.memoryDir(), key)
+        const query = String(args?.query ?? '').trim()
+        const limit = Math.min(Math.max(Number(args?.limit) || 10, 1), 50)
+        const hit = String(args?.goalId ?? '').trim()
+        const goals = memory.goals
+          .filter((goal) => (hit ? goal.id === hit : true))
+          .filter((goal) => {
+            if (!query) return true
+            return `${goal.goal ?? ''} ${goal.summary ?? ''}`.includes(query)
+          })
+          .sort((a, b) => b.updatedAt - a.updatedAt)
+          .slice(0, limit)
+          .map((goal) => ({
+            id: goal.id,
+            status: goal.status,
+            goal: goal.goal,
+            summary: goal.summary,
+            updatedAt: goal.updatedAt,
+          }))
+        return {
+          key,
+          totalGoals: memory.goals.length,
+          activeGoalId: memory.activeGoalId,
+          goal: memory.goal,
+          pinnedNotes: memory.pinnedNotes,
+          persistentConstraints: memory.persistentConstraints,
+          fields: Object.fromEntries(MEMORY_FIELDS.map((field) => [field, memory[field]])),
+          evidence: memory.evidence.slice(-20),
+          goals,
+          hint: goals.length ? '要接着做哪个就 action=activate 带它的 id。' : '没有匹配的历史目标。',
+        }
+      },
+    })
+
+    /** 开发记录：commit / MR / 分支。交付评论引用真实提交才站得住。 */
+    register({
+      name: 'choerodon_development',
+      description:
+        '读工作项的开发记录：关联分支、提交、合并请求（devops 服务）。' +
+        '接口不可用时会带服务端原话，不会把「查不到」说成「没有关联」。' +
+        'used for 交付前核对代码落在哪个提交、有没有 MR，写交付评论时引用。',
+      parameters: {
+        type: 'object',
+        properties: { issue: { type: 'string', description: '工作项编号或 id' } },
+        required: ['issue'],
+        additionalProperties: false,
+      },
+      output: { schema: { type: 'object' }, render: (_args, value) => textOutput(value) },
+      async execute(args) {
+        await plugin.ready
+        return plugin.development(args?.issue)
+      },
+    })
+
+    /**
+     * 本机资产仓库：默认指向 AgentShared（Gitee）。
+     * 服务端的 asset-repo 接口内网不通，这条路不依赖它。
+     */
+    register({
+      name: 'choerodon_asset',
+      description:
+        '本机 Git 资产仓库：status 看分支/未提交/领先落后；pull 拉远端（有未提交改动会拒）；' +
+        'push 推送已提交的提交；read 读文件正文。默认仓库是全局规则库 AgentShared。' +
+        '**push 默认不生效**：AI 不替用户 add、commit、push，只有用户本轮明确要求推送时才带 confirm=true，否则工具直接拒绝。' +
+        'used for 读项目规范/记忆资产；推送只按用户明示执行。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['status', 'pull', 'push', 'read'] },
+          path: { type: 'string', description: '仓库根目录；不传用配置里的 assetRepoPath' },
+          file: { type: 'string', description: 'read 时的仓库内相对路径' },
+          confirm: {
+            type: 'boolean',
+            description: 'push 必填且必须为 true，仅当用户本轮明确要求推送时才传；AI 不得自行决定推送',
+          },
+        },
+        required: ['action'],
+        additionalProperties: false,
+      },
+      output: { schema: { type: 'object' }, render: (_args, value) => textOutput(value) },
+      async execute(args) {
+        await plugin.ready
+        const dir = String(args?.path ?? plugin.config.assetRepoPath ?? '').trim()
+        if (!dir) throw new Error('没有配置资产仓库目录：传 path，或在插件配置里设 assetRepoPath')
+        const action = String(args?.action ?? '')
+        if (action === 'status') return assetStatus(dir)
+        if (action === 'pull') return assetPull(dir)
+        if (action === 'push') return assetPush(dir, { confirm: args?.confirm === true })
+        if (action === 'read') return readRepoFile(dir, args?.file)
+        throw new Error(`未知 action：${action}`)
+      },
+    })
+
+    /** 大输出的按需回读。 */
+    register({
+      name: 'choerodon_read_output',
+      description:
+        '按 outputId 读回被截断的完整工具结果（看板、搜索、操作记录等），支持 offset/limit 分页、' +
+        'column 列偏移、pattern 字面关键词。不会重跑原查询，也没有副作用。' +
+        'used for 工具返回 truncated 且需要看细节时。',
+      parameters: {
+        type: 'object',
+        properties: {
+          outputId: { type: 'string', description: '工具返回的 outputId（24 位十六进制）' },
+          offset: { type: 'number', description: '起始行（pattern 模式下是第几个命中）' },
+          limit: { type: 'number', description: '返回多少行，默认 400，最多 2000' },
+          column: { type: 'number', description: '从每行第几个字符开始截，用于超长单行' },
+          pattern: { type: 'string', description: '字面关键词，命中行带行号返回' },
+        },
+        required: ['outputId'],
+        additionalProperties: false,
+      },
+      output: { schema: { type: 'object' }, render: (_args, value) => textOutput(value) },
+      async execute(args) {
+        await plugin.ready
+        return readOutput(plugin.outputsDir(), args ?? {})
+      },
+    })
+
     plugin.companionTools = companionTools
   }
 
@@ -8032,4 +8469,136 @@ ChoerodonPlugin.prototype.resolveIssueId = async function resolveIssueId(rawValu
     if (hit?.id) return String(hit.id)
   } catch {}
   throw new Error(`没有找到工作项：${value}`)
+}
+
+// ---------- 记忆 / 输出 / 交付 的落点与适配 ----------
+
+/** 从工具参数里挑出六类可变字段，其它一律不进 applyUpdate。 */
+function pickMemoryFields(args = {}) {
+  const out = {}
+  if (typeof args.goal === 'string') out.goal = args.goal
+  for (const field of MEMORY_FIELDS) {
+    if (Array.isArray(args[field])) out[field] = args[field]
+  }
+  return out
+}
+
+/** 记忆目录：一个工作项一个文件，跨会话共用。 */
+ChoerodonPlugin.prototype.memoryDir = function memoryDir() {
+  return join(dataDir(), 'memory')
+}
+
+/** 大输出目录：工具结果超限时整篇落这里，靠 outputId 回读。 */
+ChoerodonPlugin.prototype.outputsDir = function outputsDir() {
+  return join(dataDir(), 'outputs')
+}
+
+/** 交付账本懒加载：构造期不碰磁盘，插件启动不被它拖慢。 */
+ChoerodonPlugin.prototype.ledger = function ledger() {
+  if (!this.deliveryLedger) this.deliveryLedger = new DeliveryLedger(dataDir())
+  return this.deliveryLedger
+}
+
+/**
+ * 交付状态机需要的四个平台动作。
+ * lib/delivery.js 只认这个窄接口，不直接依赖插件实例，便于单独测。
+ */
+ChoerodonPlugin.prototype.deliveryClient = function deliveryClient() {
+  return {
+    issue: (id) => this.issue(id),
+    addComment: (input) => this.addComment(input),
+    changeStatus: (input) => this.changeStatus(input),
+    commentPage: (id, page) => this.comments({ issueId: id, page, size: 20 }),
+  }
+}
+
+/**
+ * 开发记录：commit、merge request 与分支。
+ *
+ * <p>两条接口都是 devops 服务的，内网环境可能没装；拿不到就把服务端原话带回去，
+ * 不要把「没查到」说成「没有关联」。</p>
+ *
+ * @param {string} issueValue 工作项编号或 id
+ */
+ChoerodonPlugin.prototype.development = async function development(issueValue) {
+  const id = await this.resolveIssueId(issueValue)
+  const projectId = String(this.state.projectId ?? '')
+  if (!projectId) throw new Error('请先在面板里选择项目')
+  const base = `/devops/v1/project/${encodeURIComponent(projectId)}/issue/${encodeURIComponent(id)}`
+  const errors = []
+  const items = []
+  const gitUrls = new Map()
+
+  const gitBase = async (serviceId) => {
+    if (!serviceId) return ''
+    const key = String(serviceId)
+    if (!gitUrls.has(key)) {
+      const value = await this.requestJson(
+        `/devops/v1/projects/${encodeURIComponent(projectId)}/app_service/${encodeURIComponent(key)}/git/url`,
+      ).catch(() => '')
+      gitUrls.set(key, typeof value === 'string' ? value : '')
+    }
+    return gitUrls.get(key)
+  }
+
+  const [commitRows, mergeRows] = await Promise.all([
+    this.requestJson(`${base}/commit/list`).catch((error) => {
+      errors.push(`commit/list：${error instanceof Error ? error.message : '取不到'}`)
+      return []
+    }),
+    this.requestJson(`${base}/merge_request/list`).catch((error) => {
+      errors.push(`merge_request/list：${error instanceof Error ? error.message : '取不到'}`)
+      return []
+    }),
+  ])
+
+  for (const row of Array.isArray(commitRows) ? commitRows : []) {
+    const root = await gitBase(row?.appServiceId ?? row?.applicationId)
+    const branch = text(row?.branchName, 200)
+    if (branch) {
+      items.push({
+        kind: 'branch',
+        title: branch,
+        url: root ? `${root}/tree/${encodeURIComponent(branch)}` : '',
+      })
+    }
+    for (const commit of Array.isArray(row?.commits) ? row.commits.slice(0, 100) : []) {
+      const hash = text(commit?.commitSha ?? commit?.sha ?? commit?.id, 64)
+      if (!/^[a-f0-9]{7,64}$/i.test(hash)) continue
+      items.push({
+        kind: 'commit',
+        title: `${hash.slice(0, 8)} ${text(commit?.commitContent ?? commit?.message ?? commit?.title, 300)}`.trim(),
+        url: text(commit?.url ?? commit?.webUrl ?? commit?.web_url, 900) || (root ? `${root}/commit/${hash}` : ''),
+      })
+    }
+  }
+
+  for (const row of Array.isArray(mergeRows) ? mergeRows : []) {
+    const root = await gitBase(row?.appServiceId ?? row?.applicationId)
+    const mr = text(row?.gitlabMergeRequestId ?? row?.iid ?? row?.id, 40)
+    items.push({
+      kind: 'mr',
+      title: text(row?.title, 300) || `合并请求 ${mr}`,
+      state: text(row?.state, 40),
+      url: text(row?.webUrl ?? row?.web_url, 900) || (root && mr ? `${root}/merge_requests/${mr}` : ''),
+    })
+  }
+
+  return {
+    issueId: id,
+    available: errors.length < 2,
+    total: items.length,
+    counts: {
+      branch: items.filter((item) => item.kind === 'branch').length,
+      commit: items.filter((item) => item.kind === 'commit').length,
+      mr: items.filter((item) => item.kind === 'mr').length,
+    },
+    items,
+    errors,
+    hint: items.length
+      ? '交付评论里引用这些提交或 MR，比「我改了代码」有据可查。'
+      : errors.length
+        ? '开发记录接口不可用，先按工具结果说明情况，不要写成「没有关联记录」。'
+        : '这张单还没有关联的分支、提交或合并请求。',
+  }
 }

@@ -1,0 +1,59 @@
+{
+  "name": "invoice-return-pool",
+  "issue": "PROJ-123",
+  "env": "206",
+  "baseUrl": "${HFINS_BASE}",
+  "uiScript": "",
+  "allowShell": false,
+  "checks": [
+    {
+      "id": "api-query-list",
+      "type": "http",
+      "method": "POST",
+      "path": "/v1/invoice-return-pool/query",
+      "headers": { "Authorization": "Bearer ${HFINS_TOKEN}" },
+      "body": { "page": 0, "size": 10, "status": "RETURNED" },
+      "expect": {
+        "status": 200,
+        "json": [
+          ["success", true],
+          ["rows.0.status", "RETURNED"]
+        ],
+        "jsonExists": ["rows.0.invoiceCode", "total"]
+      }
+    },
+    {
+      "id": "api-batch-return",
+      "type": "http",
+      "method": "POST",
+      "path": "/v1/invoice-return-pool/batch-return",
+      "headers": { "Authorization": "Bearer ${HFINS_TOKEN}" },
+      "body": { "invoiceIds": [100001], "targetPool": "TEMP" },
+      "expect": {
+        "status": 200,
+        "json": [
+          ["success", true],
+          ["rows.0.status", "RETURNED"]
+        ]
+      },
+      "negative": {
+        "body": { "invoiceIds": [], "targetPool": "TEMP" },
+        "expect": { "status": 400 }
+      }
+    },
+    {
+      "id": "ui-return-button",
+      "type": "ui",
+      "route": "/hfins/ap/invoice-pool/list",
+      "steps": [
+        ["open", "/hfins/ap/invoice-pool/list"],
+        ["wait", "text=退回票池"],
+        ["tap", "text=退回票池"],
+        ["wait", "text=确认"],
+        ["tap", "text=确认"],
+        ["wait", "800"]
+      ],
+      "expect": { "text": "退回成功" }
+    }
+  ]
+}

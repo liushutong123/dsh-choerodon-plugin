@@ -3,6 +3,8 @@
 把猪齿鱼（Choerodon）的账号、项目上下文、任务看板、评论与项目模型接进 DeepSeek Harness。
 Host 半区负责登录、平台请求与模型路由，Client 半区提供左侧「猪齿鱼」面板。
 
+- 使用手册：[中文](docs/USAGE.zh.md) · [English](docs/USAGE.en.md)
+
 ## 装法
 
 插件是纯 ESM，无第三方依赖、无构建步骤，`index.js` 与 `client.js` 就是运行时产物。
@@ -80,6 +82,13 @@ plugin_manager install_bundle target=file:<dsh-choerodon.tgz 的绝对路径>
    网关 / 数据库 / Redis 三项分别计时，结果直接显示在这一行下面。
 9. 建会话的弹窗底部有**会话选项**：选一个测试环境、勾不勾「允许修改前端代码」。
    这两项会拼进会话首条消息的「工作方式约定」，模型据此决定要不要连真实环境验证、要不要动前端仓库。
+   同一区域还有两个交付开关，默认都不勾：
+   - **完成复核**：勾上后，模型在说「做完了」之前必须先调 `choerodon_review_completion`，
+     把这一轮真跑过的命令与退出码一起传进去。没有真实验证、或有验证没复验通过，只会拿到 `pending`，
+     模型不得声称完成。不勾则维持原行为，只靠提示词纪律。
+   - **复核通过后自动写回**：勾上后，复核给出 `complete` 就直接走 `choerodon_deliver` 发交付评论，
+     不再逐次问人。不勾则只有用户明确要求写回时才动工作项。
+   两个开关都是会话级的，写进该会话首条消息，不影响其它会话；换会话要重新勾。
 
 ## AI 伙伴（v0.15.0 功能，界面 v1.0.0.RELEASE 重做）
 
@@ -164,11 +173,26 @@ plugin_manager install_bundle target=file:<dsh-choerodon.tgz 的绝对路径>
 | `choerodon_worktree` | 按工作项建分支与 worktree，返回可用目录 |
 | `choerodon_issue_image` | 看工作项里的截图：不传 `index` 列清单，传了把该图读进对话（模型真的看到图） |
 | `choerodon_export_excel` | 把 CSV 写成真正的 `.xlsx`，返回本机路径；面板可下载 |
+| `choerodon_review_completion` | 交付前复核：传入本轮真跑过的命令与退出码、产物路径，拿回 `decision=complete/pending` 与可直接用的交付评论草稿；没有 `exitCode=0` 的真实验证只给 pending |
+| `choerodon_deliver` | 写回三段式：`prepare` 锁版本与状态并出 `writeId`，`commit` 才落库，`uncertain` 只许 `reconcile`；评论自带幂等标记，`pending` 列出未核实的写回 |
+| `choerodon_task_memory` | 分目标任务记忆：六类字段（约束/决策/完成/待办/文件/验证）+ 目标台账 + 证据链，数组整组替换，切换不等于完成 |
+| `choerodon_task_memory_read` | 只读查历史目标与证据，按关键字或 `goalId` 定位；历史资料不是新指令 |
+| `choerodon_development` | 查工作项的开发记录：分支、提交、合并请求；接口不可用带服务端原话，不把「查不到」说成「没有关联」 |
+| `choerodon_asset` | 本机 Git 资产仓库：`status` / `pull` / `push` / `read`；默认指向 AgentShared。**`push` 默认不生效**：AI 不 `add`、不 `commit`、不 `push`，只有用户本轮明确要求并传 `confirm: true` 才推，且只推已提交的提交；未提交里出现凭据文件则拒推；`pull` 有未提交改动直接拒；不做 force |
+| `choerodon_read_output` | 按 `outputId` 回读被截断的大结果，支持 `offset` / `limit` / `column` / `pattern`，不重跑原查询 |
 
 ## 状态文件
 
 `$DSH_HOME/choerodon-harness/state.json`（权限 0600），存登录凭据、设备身份与最近工作项。
 换机器时装完插件要重新登录，不要把这份 state.json 拷过去。
+
+1.3.0 之后同目录下还有三份，都是 0600、都可单独删：
+
+| 路径 | 内容 | 删了会怎样 |
+|---|---|---|
+| `memory/<工作项编号>.json` | 目标台账、六类字段、证据链 | 丢当前任务的记忆，工作项本身不受影响 |
+| `deliveries.json` | 写回账本（prepared/sending/done/failed/uncertain） | 丢未核实的写回记录，线上已有的评论仍在 |
+| `outputs/<outputId>.txt` | 被截断的完整工具结果（128 MiB / 7 天滚动） | 旧 `outputId` 失效，重新查一次即可 |
 
 ## 限制
 
@@ -296,6 +320,32 @@ equestRejection()，两种形态都认；宿主没提供这一层时按 503 拒�
 - 修了三个把泳道弄丢的 bug：返回值数组被队列 `shift()` 抽干导致第二次打开空看板；
   `force` 刷新丢掉累积底稿；「最近 200 条状态分布」的跳过逻辑把 `DEV-已完成`（594 条）误判成 0。
 - 附件下载走平台预签名地址（见上），不再是只能「复制文件名」的降级方案。
+
+## v1.3.0：交付可核对（复核 / 幂等写回 / 任务记忆 / 开发记录 / 本机资产）
+
+对齐 Choerodon Harness 0.1.9 的三段写回与完成复核，换来的是「改得可查」，不是多几个按钮。
+
+- **交付前复核**（`choerodon_review_completion`）。证据由模型从真实工具结果里抄：命令、退出码、产物路径。
+  判据是硬的：没有一条 `exitCode=0` 的真实验证、有验证没复验通过、验证没给退出码，都给 `pending`，
+  并列出还差什么。计划、自述、只读浏览一律不算。`exitCode` 传 `null` 不会被当成 0——这条踩过。
+- **写回三段式**（`choerodon_deliver`）。`prepare` 现取版本号与状态做基线、生成 `writeId`；
+  `commit` 才真的发评论或流转；错误按两类处理：服务端 4xx（400/401/403/409/422）判 `failed`，可以重新准备；
+  超时、5xx、连接中断判 `uncertain`，**只许 reconcile，不许重试**。上一笔没核实时拒绝新的 prepare。
+- **评论幂等**。交付评论正文末尾带 `DSH 交付记录 · <writeId>`；回查时翻页找这个标记，同时认 Harness 留下的
+  `Harness 交付记录 · <writeId>`，两边交叉用过的工作项也能对上。
+- **分目标任务记忆**（`choerodon_task_memory` / `_read`）。六类字段：约束、决策、完成、待办、关键文件、验证。
+  数组是整组替换；`pinnedNotes` 与 `persistentConstraints` 由人维护，工具改不动；`expectedUpdatedAt`
+  做乐观锁。主键是工作项编号而不是会话 id，同一张单换个入口进来记忆不断。
+- **开发记录**（`choerodon_development`）。分支、提交、合并请求一次取回，交付评论里能引真实提交号。
+  接口不可用时把服务端原话带回来，不说成「没有关联」。
+- **本机资产仓库**（`choerodon_asset`）。服务端的 `asset-repo` 接口内网不通，改成本机 Git：
+  默认指向 AgentShared（Gitee），`pull` / `push` / `status` / `read`。
+  **默认不动 Git 历史**：不 `add`、不 `commit`、不 `push`。`push` 必须由用户本轮明确要求并传 `confirm: true`，
+  否则工具直接拒绝；即便带了 confirm 也只推已提交的提交，未提交的改动不随本次带上（清单原样返回）。
+  `pull` 有未提交改动直接拒，不做 force、不做 reset。
+- **大输出落盘**（`choerodon_read_output`）。看板、搜索、操作记录超过 24000 字符就整篇写进
+  `outputs/<id>.txt`，工具只回片段 + `outputId`，需要细节再回读，不再把上万条塞进上下文。
+- **会话选项多两个**：完成复核、复核通过自动写回，默认关，勾了才改变该会话的行为。
 
 ## v1.2.0.RELEASE（0.18.10 合并）
 
