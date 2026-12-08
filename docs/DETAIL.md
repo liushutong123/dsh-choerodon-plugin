@@ -209,7 +209,7 @@ $DSH_HOME/choerodon-harness/companion/
 
 **截图进对话**。工作项的图有两个来源，取法不同：
 
-- 描述里 `<img src>` 的图在**公网桶**（`zkc7n-public.obs.../agile-service/...`），直链就能取；
+- 描述里 `<img src>` 的图在**公网桶**（`<桶名>-public.obs.<region>/agile-service/...`），直链就能取；
   用 `hfle/v1/files/redirect-url?bucketName=private` 换签名反而会 404（路径会被改写成 `gile-service`，实测）。
 - 附件里的图在**私有桶**，必须走 `redirect-url` 换预签名地址。
 
@@ -229,7 +229,7 @@ CSV 解析支持引号字段、字段内逗号/换行与 `""` 转义（技能吐
 `$DSH_HOME/choerodon-harness/exports/<时间戳>-<名字>.xlsx`，`GET /choerodon/companion/export/download?name=`
 提供下载（只允许 exports 目录下的 `.xlsx`，拒掉 `..` 与路径分隔符）。
 
-实测（隔离实例、真实模型）：一句「为 jzjf-124785 写 3 条测试用例并导出 Excel」→ 模型自己 `use_skill`
+实测（隔离实例、真实模型）：一句「为 PROJ-123 写 3 条测试用例并导出 Excel」→ 模型自己 `use_skill`
 加载测试工程师技能 → 读工作项 → 看截图（提到了截图里的字段）→ 调 `choerodon_export_excel`；
 下载回来的文件用 openpyxl 读回：`sheet=测试用例`、`A1:O4`、3 行 15 列，中文/引号/多行都正常。
 
@@ -247,7 +247,7 @@ CSV 解析支持引号字段、字段内逗号/换行与 `""` 转义（技能吐
 会话文件里因此多了两个可选字段：
 
 ```json
-{ "issue": { "id": "...", "num": "jzjf-124785", "summary": "..." },
+{ "issue": { "id": "...", "num": "PROJ-123", "summary": "..." },
   "skill": { "code": "c7n-test-engineer", "name": "HFINS测试工程师" } }
 ```
 
@@ -262,7 +262,7 @@ v0.12.2 起，抽屉里的技能下拉**选中即触发**（`onChange` 直接调
 
 ### v0.13.0 修复：选了技能却没真正开工
 
-现象：选完技能，会话列表里多出「jzjf-121912 · HFINS测试工程师」，但 **count=0** ——
+现象：选完技能，会话列表里多出「PROJ-1001 · HFINS测试工程师」，但 **count=0** ——
 会话建出来了、技能也绑上了，第一轮消息一条都没有，模型根本没跑。
 
 根因是客户端把开工拆成了三步：`建会话 → 读会话 → 发第一轮`。中间每步都会 setState，
@@ -554,7 +554,7 @@ v0.18.3：点一次「文件夹」弹了三个窗口，还报「没有出现窗�
 两个 bug 叠在一起：
 1. 验证窗口的过滤条件写死成 `LocationURL -like '*choerodon-harness*'`，产物一旦放到别的目录（如
    `.dsh\profiles\desktop\测试管理\…`）就永远数不到窗口；
-2. 改用 `$_.Path` 比较目录时才发现：Shell 窗口的 `.Path` 是**进程当前目录**（实测都是 `C:\WINDOWS\`），
+2. 改用 `$_.Path` 比较目录时才发现：Shell 窗口的 `.Path` 是**进程当前目录**（实测都是 shell 宿主目录），
    不是文件夹，所以也永远不匹配。
 
 修法：
@@ -570,11 +570,11 @@ v0.18.4：中文目录下「文件夹」仍误报失败。`LocationURL` 对中�
 两者永不相等——窗口开了却数不到。
 改用 `$w.Document.Folder.Self.Path` 直接和目标目录比较（这是 Shell 窗口真正的文件夹路径；
 `.Path` 是进程当前目录、`LocationURL` 编码不一致，都不可靠）。
-实测：产物换到 `D:\…\path-b\测试管理\测试用例\NEW_模块`（含中文）后，按 ref 打开 → `before:0 → after:1`、HTTP 200，
+实测：产物换到 `<产出目录>\测试管理\测试用例\NEW_模块`（含中文）后，按 ref 打开 → `before:0 → after:1`、HTTP 200，
 弹的就是该目录；说明「文件夹」路径完全由登记表里的产物路径推导（`dirname`），没有写死。
 
 v0.18.5：产物没落在用户指定目录。
-日志显示 16:06 那次 `cwd=E:\Hand\AI-Work-DS\Choerodon`（正确），16:14 那次 `cwd=C:\Users\Nicole\.dsh\profiles\desktop`
+日志显示 16:06 那次 `cwd=<项目目录>`（正确），16:14 那次 `cwd=<DSH profile 目录>`
 （错误）：宿主当时还没重启到新版本，默认 cwd 是 `process.cwd()`，AI 又没传 `cwd`，就落进了 profile 目录。
 改法：
 - `run_skill_script` 增加「记住上次产出目录」：显式传 `cwd` 时写进 `choerodon-harness/settings.json` 的 `lastCwd`，
@@ -582,7 +582,7 @@ v0.18.5：产物没落在用户指定目录。
 - 工具说明与系统提示都明确：用户指定过目录就必须传 `cwd`，不许让它落到默认目录、也不许事后让用户自己搬文件。
 
 实测：第一次 `cwd=…\remember-test` → 写入 settings；第二次省略 `cwd` → 仍落到 `…\remember-test`。
-已把「误生成在 profile 的那份」移到 `E:\Hand\AI-Work-DS\Choerodon\测试管理\测试用例\M09_预提申请单反冲\`。
+已把「误生成在 profile 的那份」移到 `<项目目录>\测试管理\测试用例\M09_xxx\`。
 
 ### v0.18.6：会话不流式 / 「全部已读」清不掉
 
@@ -709,7 +709,7 @@ skillStatus / enabledFlag`，正文只在详情接口的 `skillMdContent` 里，
 再按该技能要求去项目里找需求单、给用例结构。
 
 配套修了一个编号解析的老问题：`resolveIssueId` 原来只在最近 500 条工作项里按 `issueNum` 找，
-老单（例如几个月前的史诗）根本不在窗口里，于是 `choerodon_issue({ issue: 'jzjf-97487' })` 报「没有找到工作项」。
+老单（例如几个月前的史诗）根本不在窗口里，于是 `choerodon_issue({ issue: 'PROJ-456' })` 报「没有找到工作项」。
 现在窗口没命中时会用 `searchIssues` 的内容索引再搜一次，并要求**编号完全一致**才采用。
 
 ## 怎么用

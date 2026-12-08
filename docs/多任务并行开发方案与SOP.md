@@ -107,8 +107,8 @@
 ### 5.2 场景 2：前后端分离 / 多服务、不同分支策略
 
 1. 先在面板顶部「设为仓库」把每个服务仓库都登记进来（或在建会话弹窗里现场挑目录），例如：
-   - `E:\work\shop\frontend`（Git 根，来源 develop）
-   - `E:\work\shop\backend`（Git 根，来源 uat）
+   - `<前端仓库根>`（Git 根，来源 develop）
+   - `<后端仓库根>`（Git 根，来源 uat）
 2. 前端任务：卡片 → 创建工作分支 → 仓库选 frontend → 来源 develop → 建。
 3. 后端任务：卡片 → 创建工作分支 → 仓库选 backend → 来源 uat → 建。
 4. 两个 worktree 分属不同仓库、不同基线，完全独立并行。
