@@ -1912,6 +1912,10 @@ window.__ModuleLoader__.load({
       const [testEnvs, setTestEnvs] = useState([])
       const [testEnvId, setTestEnvId] = useState('')
       const [modifyFrontend, setModifyFrontend] = useState(false)
+      // 种子数据：去处 + 规格（可空）。去处为空即本次不写任何环境。
+      const [seedEnvId, setSeedEnvId] = useState('')
+      const [seedSpec, setSeedSpec] = useState('')
+      const [seedApply, setSeedApply] = useState(false)
       // 交付两个开关：先复核再交付、复核通过直接写回工作项。默认都关，勾了才改变行为。
       const [reviewCompletion, setReviewCompletion] = useState(false)
       const [autoDeliver, setAutoDeliver] = useState(false)
@@ -2339,6 +2343,15 @@ window.__ModuleLoader__.load({
               h('span', { style: { color: TOKEN.muted, fontSize: 12 } }, '复核通过后自动写回工作项（发交付评论 / 改状态，不再逐次问我）'),
             ),
           ),
+          h(SeedOptions, {
+            value: { envId: seedEnvId, spec: seedSpec, apply: seedApply },
+            onChange: (patch) => {
+              if (patch.envId !== undefined) setSeedEnvId(patch.envId)
+              if (patch.spec !== undefined) setSeedSpec(patch.spec)
+              if (patch.apply !== undefined) setSeedApply(patch.apply)
+            },
+            hint: '选了去处后，会话首条消息会带上「种子数据」段：agent 先用 choerodon_seed 对比，确认后才写；勾了「现在就写」则在建会话时直接落库。',
+          }),
           h(
             'div',
             { className: 'c7n-row', style: { marginTop: 10 } },
@@ -2365,6 +2378,9 @@ window.__ModuleLoader__.load({
                     advanceStatus,
                     testEnvId,
                     modifyFrontend,
+                    seedEnvId,
+                    seedSpec,
+                    seedApply,
                     reviewCompletion,
                     autoDeliver,
                   }),
@@ -2397,6 +2413,14 @@ window.__ModuleLoader__.load({
                 result.presetError ? h('div', { style: { color: TOKEN.danger } }, result.presetError) : null,
                 result.promptError ? h('div', { style: { color: TOKEN.danger } }, `工作项没写进会话：${result.promptError}`) : null,
                 result.workspaceError ? h('div', { style: { color: TOKEN.danger } }, `工作区未自动选中：${result.workspaceError}`) : null,
+                result.seed
+                  ? h('div', { style: { color: result.seed.ok ? TOKEN.success : TOKEN.danger } },
+                      result.seed.pending
+                        ? `种子数据：去处已记录（${result.seed.env}），到会话里按 plan → apply 落库`
+                        : result.seed.ok
+                          ? `种子数据：已写入，残差 0　快照 ${result.seed.snapshot}`
+                          : `种子数据没写完：${(result.seed.errors ?? []).join('；')}`)
+                  : null,
                 (result.warnings ?? []).map((warning) => h('div', { key: warning, style: { color: TOKEN.muted } }, warning)),
                 h('div', { style: { color: TOKEN.muted, marginTop: 4 } }, '侧栏里会出现这个会话，直接点进去就能开工。'),
               )
@@ -3827,6 +3851,10 @@ window.__ModuleLoader__.load({
       const [fileError, setFileError] = useState('')
       /** 建完顺带跑业务自测：只决定建完之后要不要调 /selfcheck，不影响建单本身。 */
       const [withSelfCheck, setWithSelfCheck] = useState(false)
+      // 种子数据去处：建单时选一个测试环境，值集等种子数据就落到那里（可只记去处，也可立即落库）。
+      const [seedEnvId, setSeedEnvId] = useState('')
+      const [seedSpec, setSeedSpec] = useState('')
+      const [seedApply, setSeedApply] = useState(false)
       /* 模块 / 冲刺 / 报告人：数据来自 /dict，取不到就留空，不挡建单。 */
       const [dict, setDict] = useState(null)
       const [componentPick, setComponentPick] = useState('')
@@ -3877,6 +3905,8 @@ window.__ModuleLoader__.load({
             sprintId: sprintPick || undefined,
             reporter: reporterPick || undefined,
               copyFrom: draft?.copiedFrom ?? '',
+              // 去处只记 id：环境里含账号密码，不进工作项。
+              seed: seedEnvId ? { envId: seedEnvId, spec: seedSpec, apply: seedApply } : undefined,
           },
           // 第二个按钮：建完直接打开新单的详情，不用再去看板里找。
           andOpen === true,
@@ -4038,6 +4068,15 @@ window.__ModuleLoader__.load({
                 )
               : null,
           ),
+          h(SeedOptions, {
+            value: { envId: seedEnvId, spec: seedSpec, apply: seedApply },
+            onChange: (patch) => {
+              if (patch.envId !== undefined) setSeedEnvId(patch.envId)
+              if (patch.spec !== undefined) setSeedSpec(patch.spec)
+              if (patch.apply !== undefined) setSeedApply(patch.apply)
+            },
+            hint: '去处会写进工作项描述留痕；勾了「现在就写」就在建单成功后直接落库，写失败不影响工作项。',
+          }),
           h(
             'div',
             { style: { marginBottom: 12 } },
@@ -4771,6 +4810,169 @@ window.__ModuleLoader__.load({
     const DB_DEFAULT_PORT = { mysql: '3306', oracle: '1521', gaussdb: '5432', postgresql: '5432' }
 
     /**
+     * 种子数据去处与规格：建单弹窗和「会话选项」共用这一块。
+     *
+     * <p>去处不另存一份清单，直接复用「测试环境」登记（/seed/targets）；
+     * 规格留空表示只声明去处，到会话里由 agent 按实体信息补。</p>
+     */
+    function SeedOptions({ value, onChange, hint }) {
+      const [targets, setTargets] = useState(null)
+      useEffect(() => {
+        let alive = true
+        api('/seed/targets')
+          .then((data) => { if (alive) setTargets(Array.isArray(data?.items) ? data.items : []) })
+          .catch(() => { if (alive) setTargets([]) })
+        return () => { alive = false }
+      }, [])
+      const list = targets ?? []
+      const picked = list.find((row) => row.id === value.envId) ?? null
+      const ready = picked && picked.ready !== false
+      return h(
+        'div',
+        { style: { display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 12 } },
+        h('div', { style: { color: TOKEN.muted, fontSize: 12 } }, '种子数据'),
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+          h('span', { style: { color: TOKEN.muted, fontSize: 12, flex: '0 0 72px' } }, '去处'),
+          h(Select, {
+            value: value.envId,
+            options: list.map((env) => ({ id: env.id, name: `${env.name}${env.ready === false ? '（缺凭据）' : ''}` })),
+            placeholder: list.length ? '不指定（不写任何环境）' : '暂无测试环境，先去「测试环境」tab 建一个',
+            onChange: (id) => onChange({ envId: id }),
+          }),
+        ),
+        picked
+          ? h('div', { style: { color: ready ? TOKEN.muted : TOKEN.warn, fontSize: 11, wordBreak: 'break-all' } },
+              `${picked.baseUrl}　值集前缀 ${picked.siteLevel ? '/hpfm/v1' : `/hpfm/v1/${picked.organizationId ?? 0}`}`
+              + (ready ? '' : '　凭据不全，写不进去，先去环境里补账号密码'))
+          : null,
+        value.envId
+          ? h('div', null,
+              h('textarea', {
+                value: value.spec,
+                onChange: (event) => onChange({ spec: event.target.value }),
+                rows: 4,
+                className: 'c7n-textarea',
+                placeholder: '值集规格（可留空）：直接贴表格，如\n1. HFINS.CSH_MATCH_SOURCE_TYPE（组来源）\n值 | 含义 | 描述 | 排序\nAI | AI 推荐 | AI 推荐 | 10',
+              }),
+              h('label', { style: { display: 'flex', alignItems: 'center', gap: 6, marginTop: 6, color: TOKEN.muted, fontSize: 12 } },
+                h('input', {
+                  type: 'checkbox',
+                  checked: value.apply === true,
+                  onChange: (event) => onChange({ apply: event.target.checked }),
+                  style: { accentColor: TOKEN.accent },
+                }),
+                '现在就写进这个环境（不勾则只在会话里由 agent 按 plan → apply 落库）',
+              ),
+            )
+          : null,
+        h('div', { style: { color: TOKEN.muted, fontSize: 11 } },
+          hint ?? '落库走 choerodon_seed：先看差异清单，确认后才写，写完回读残差。'),
+      )
+    }
+
+    /**
+     * 值集种子弹窗：一个环境一块入口，先看差异清单再写。
+     *
+     * <p>改动任何规格都会把「确认写入」重新锁上——这是刻意保留的门禁，
+     * 平台写值集是 upsert，看错一眼就多出一批脏数据。</p>
+     */
+    function SeedDialog({ env, onClose }) {
+      const [specText, setSpecText] = useState('')
+      const [org, setOrg] = useState('')
+      const [plan, setPlan] = useState(null)
+      const [result, setResult] = useState(null)
+      const [busy, setBusy] = useState(false)
+      const [error, setError] = useState('')
+
+      const runPlan = async () => {
+        setError('')
+        setResult(null)
+        setBusy(true)
+        try {
+          const data = await api('/seed/plan', { body: { envId: env.id, specText, org: org.trim() || undefined } })
+          setPlan(data)
+        } catch (failure) {
+          setPlan(null)
+          setError(failure.message)
+        } finally {
+          setBusy(false)
+        }
+      }
+      const runApply = async () => {
+        setError('')
+        setBusy(true)
+        try {
+          const data = await api('/seed/apply', { body: { envId: env.id, specText, org: org.trim() || undefined, confirm: true } })
+          setResult(data)
+          setPlan(data)
+        } catch (failure) {
+          setError(failure.message)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      return h(
+        'div',
+        {
+          style: { position: 'fixed', inset: 0, background: BACKDROP, display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 950 },
+          onClick: (event) => { if (event.target === event.currentTarget) onClose() },
+        },
+        h(
+          'div',
+          { className: 'c7n-modal', style: { width: 720, maxHeight: '88vh', overflowY: 'auto' } },
+          h('div', { className: 'c7n-modal-head' },
+            h('h2', { className: 'c7n-modal-title' }, `值集种子 · ${env.name}`),
+            h(Button, { onClick: onClose, small: true, ghost: true, icon: true, title: '关闭' }, '✕'),
+          ),
+          h('div', { className: 'c7n-meta', style: { marginBottom: 8, wordBreak: 'break-all' } },
+            `${env.baseUrl}　前缀 ${env.siteLevel ? '/hpfm/v1' : `/hpfm/v1/${env.organizationId ?? 0}`}（可在下面改组织段）`),
+          h(Row, { label: 'organizationId' }, h('input', {
+            className: 'c7n-input',
+            value: org,
+            onChange: (event) => { setOrg(event.target.value); setPlan(null); setResult(null) },
+            placeholder: `留空用环境上的 ${env.organizationId ?? 0}`,
+          })),
+          h('div', { style: { color: TOKEN.muted, fontSize: 12, marginBottom: 6 } }, '值集规格'),
+          h('textarea', {
+            value: specText,
+            onChange: (event) => { setSpecText(event.target.value); setPlan(null); setResult(null) },
+            rows: 10,
+            className: 'c7n-textarea',
+            placeholder: '1. HFINS.CSH_MATCH_SOURCE_TYPE（组来源）\n值 | 含义 | 描述 | 排序\nAI | AI 推荐 | AI 推荐 | 10\n\n也可以整段贴 JSON',
+          }),
+          error ? h('div', { className: 'c7n-banner c7n-banner--error', style: { marginTop: 8 } }, error) : null,
+          h('div', { className: 'c7n-row', style: { marginTop: 10 } },
+            h(Button, { primary: true, disabled: busy || !specText.trim(), onClick: runPlan }, busy ? '处理中…' : '① 查看差异清单'),
+            h(Button, { disabled: busy || !plan, onClick: runApply }, '② 确认写入'),
+            h('span', { className: 'c7n-meta' }, plan ? '已看差异，可以写入' : '先看差异才会解锁写入'),
+          ),
+          plan
+            ? h('div', { style: { marginTop: 12 } },
+                h('div', { className: 'c7n-row', style: { gap: 6, marginBottom: 6 } },
+                  h('span', { className: 'c7n-cmp-chip' }, '残差 ', h('b', null, String(plan.residual ?? 0))),
+                  h('span', { className: 'c7n-cmp-chip' }, '值集 ', h('b', null, String(plan.plans?.length ?? 0))),
+                  result
+                    ? h('span', {
+                        className: 'c7n-cmp-chip',
+                        style: { color: result.ok ? TOKEN.success : TOKEN.danger, borderColor: 'transparent' },
+                      }, result.ok ? '已写入' : '仍有残差')
+                    : null,
+                ),
+                plan.snapshot?.dir ? h('div', { className: 'c7n-meta', style: { marginBottom: 6, wordBreak: 'break-all' } }, `快照：${plan.snapshot.dir}`) : null,
+                h('pre', {
+                  style: {
+                    margin: 0, padding: 10, borderRadius: 8, background: TOKEN.surface2, color: TOKEN.text,
+                    fontSize: 11, lineHeight: 1.7, maxHeight: 320, overflow: 'auto', whiteSpace: 'pre-wrap',
+                  },
+                }, plan.report ?? ''),
+              )
+            : null,
+        ),
+      )
+    }
+
+    /**
      * 测试环境管理：列表 + 新增/编辑 + 删除 + 连通性探测。
      *
      * <p>只存本地，界面不回显明文密码。Redis 段固定露出「用户名 / 密码 / 库号」三行，
@@ -4782,6 +4984,8 @@ window.__ModuleLoader__.load({
       const [error, setError] = useState('')
       const [notice, setNotice] = useState('')
       const [editing, setEditing] = useState(null)
+      // 值集种子弹窗：一个环境一块入口，先看差异清单再写。
+      const [seeding, setSeeding] = useState(null)
       const [busy, setBusy] = useState(false)
       const [checking, setChecking] = useState('')
       const [results, setResults] = useState({})
@@ -4849,11 +5053,44 @@ window.__ModuleLoader__.load({
             ? h('div', { className: 'c7n-empty' }, '还没有测试环境，点「新增环境」建一个。')
             : h(
                 'div',
-                { style: { display: 'flex', flexDirection: 'column', gap: 8, overflowY: 'auto', minHeight: 0 } },
+                {
+                  // 块状栅格：一个环境一块，宽度自适应（窄屏一列、宽屏两三列）。
+                  style: {
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))',
+                    gap: 12,
+                    alignContent: 'start',
+                    overflowY: 'auto',
+                    minHeight: 0,
+                    paddingBottom: 4,
+                  },
+                },
                 items.map((env) =>
                   h(
                     'div',
-                    { key: env.id, className: 'c7n-panel-box', style: { padding: '11px 13px' } },
+                    {
+                      key: env.id,
+                      className: 'c7n-panel-box',
+                      // 整块可点：点空白处进编辑，块内按钮自己 stopPropagation。
+                      role: 'button',
+                      tabIndex: 0,
+                      title: '点击编辑这个环境',
+                      onClick: () => setEditing(env),
+                      onKeyDown: (event) => { if (event.key === 'Enter' || event.key === ' ') setEditing(env) },
+                      onMouseEnter: (event) => { event.currentTarget.style.borderColor = TOKEN.accent },
+                      onMouseLeave: (event) => { event.currentTarget.style.borderColor = TOKEN.line },
+                      style: {
+                        padding: '12px 14px',
+                        cursor: 'pointer',
+                        borderRadius: 10,
+                        border: `1px solid ${TOKEN.line}`,
+                        minHeight: 158,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 8,
+                        transition: 'border-color .15s ease, box-shadow .15s ease',
+                      },
+                    },
                     h(
                       'div',
                       { className: 'c7n-row', style: { justifyContent: 'space-between', gap: 8 } },
@@ -4861,14 +5098,6 @@ window.__ModuleLoader__.load({
                         h('strong', { style: { fontSize: 13 } }, env.name),
                         h('div', { className: 'c7n-meta', style: { marginTop: 3, wordBreak: 'break-all' } },
                           `地址：${env.baseUrl}　认证：${AUTH_LABEL[env.authMode] ?? env.authMode}${env.hasCredentials ? '（已配置凭据）' : ''}`),
-                      ),
-                      h(
-                        'div',
-                        { className: 'c7n-row', style: { flexWrap: 'nowrap', flex: '0 0 auto' } },
-                        h(Button, { small: true, ghost: true, disabled: checking === env.id, onClick: () => check(env.id) },
-                          checking === env.id ? '检测中…' : '测试连通性'),
-                        h(Button, { small: true, ghost: true, onClick: () => setEditing(env) }, '编辑'),
-                        h(Button, { small: true, ghost: true, danger: true, disabled: busy, onClick: () => remove(env) }, '删除'),
                       ),
                     ),
                     h('div', { className: 'c7n-row', style: { marginTop: 7, gap: 6 } },
@@ -4892,6 +5121,21 @@ window.__ModuleLoader__.load({
                             }, `${PROBE_LABEL[key] ?? key} ${value.ok ? '通' : '不通'}　${value.elapsedMs ?? 0}ms`),
                           ))
                       : null,
+                    // 动作放块底：卡片最窄 300px，四个按钮塞进标题行会被挤成两行。
+                    h(
+                      'div',
+                      {
+                        className: 'c7n-row',
+                        style: { marginTop: 'auto', paddingTop: 6, gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' },
+                        // 块内按钮不能冒泡到卡片上，否则点「测试」会顺带打开编辑弹窗。
+                        onClick: (event) => event.stopPropagation(),
+                      },
+                      h(Button, { small: true, ghost: true, disabled: checking === env.id, onClick: () => check(env.id) },
+                        checking === env.id ? '检测中…' : '测试连通性'),
+                      h(Button, { small: true, ghost: true, onClick: () => setSeeding(env) }, '值集'),
+                      h(Button, { small: true, ghost: true, onClick: () => setEditing(env) }, '编辑'),
+                      h(Button, { small: true, ghost: true, danger: true, disabled: busy, onClick: () => remove(env) }, '删除'),
+                    ),
                   ),
                 ),
               ),
@@ -4902,6 +5146,9 @@ window.__ModuleLoader__.load({
               onSaved: async () => { setEditing(null); await load() },
               setError,
             })
+          : null,
+        seeding
+          ? h(SeedDialog, { env: seeding, onClose: () => setSeeding(null) })
           : null,
       )
     }
@@ -4935,6 +5182,9 @@ window.__ModuleLoader__.load({
       const [redisUser, setRedisUser] = useState(env?.redis?.username ?? '')
       const [redisPassword, setRedisPassword] = useState('')
       const [redisDb, setRedisDb] = useState(String(env?.redis?.db ?? 0))
+      // 值集接口前缀：租户级 /hpfm/v1/{organizationId}，站点级 /hpfm/v1。
+      const [orgId, setOrgId] = useState(String(env?.organizationId ?? 0))
+      const [siteLevel, setSiteLevel] = useState(env?.siteLevel === true)
       const [showRedisSecret, setShowRedisSecret] = useState(false)
       const [saving, setSaving] = useState(false)
       const [localError, setLocalError] = useState('')
@@ -4954,6 +5204,8 @@ window.__ModuleLoader__.load({
         const body = {
           name: name.trim(), baseUrl: baseUrl.trim(), authMode,
           username, password, bearerToken,
+          organizationId: Number(orgId) >= 0 ? Number(orgId) : 0,
+          siteLevel,
         }
         if (isEdit) body.id = env.id
         if (dbType !== 'none') {
@@ -5017,6 +5269,25 @@ window.__ModuleLoader__.load({
           authMode === 'bearer'
             ? h(Row, { label: 'token' }, h('input', { className: 'c7n-input', type: 'password', value: bearerToken, onChange: (e) => setBearerToken(e.target.value), placeholder: isEdit ? '不填则不修改' : '' }))
             : null,
+
+          h('div', { className: 'c7n-section-title' }, '值集接口'),
+          // 种子数据（值集）走 /hpfm：HFINS 多为租户级部署，组织段默认 0；
+          // 站点级部署没有组织段，勾上即可，省得每次填种子数据都手改前缀。
+          h(Row, { label: 'organizationId' }, h('input', {
+            className: 'c7n-input',
+            value: orgId,
+            onChange: (e) => setOrgId(e.target.value),
+            placeholder: '租户级部署的组织段，默认 0',
+          })),
+          h(Row, { label: '部署形态' }, h('label', { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: TOKEN.muted } },
+            h('input', {
+              type: 'checkbox',
+              checked: siteLevel,
+              onChange: (e) => setSiteLevel(e.target.checked),
+              style: { accentColor: TOKEN.accent },
+            }),
+            '站点级部署（值集接口路径不带组织段）',
+          )),
 
           h('div', { className: 'c7n-section-title' }, '数据库'),
           h(Row, { label: '类型' }, h(Select, {

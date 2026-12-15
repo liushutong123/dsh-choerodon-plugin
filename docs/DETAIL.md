@@ -98,7 +98,8 @@
 | `choerodon_board` | 按泳道读取任务看板，`mine` 默认 true 只看自己经办的，给 false 看全部；`epic`/`assignee` 按名称包含匹配（逗号分隔多个），`epicIds`/`assigneeIds` 按 id 精确筛选；条目带 `epic`/`sprint`/`estimateTime` |
 | `choerodon_issue` | 读取单个工作项的详情与可流转状态，支持传工作项编号如 `PROJ-123` |
 | `choerodon_comment` | 不传 `body` 读评论（含回复、附件），传 `body` 发评论；`markdown` 做格式转换，`mention` 指定要 @ 的人 |
-| `choerodon_create_issue` | 建工作项；给 `copyFrom` 就是按现有工作项复制一份 |
+| `choerodon_create_issue` | 建工作项；给 `copyFrom` 就是按现有工作项复制一份；给 `seed`（测试环境 id ± 值集规格）就把种子数据去处一起记下来，`seed.apply=true` 时建完直接落库 |
+| `choerodon_seed` | 往测试环境落种子数据（值集头 + IDP 明细）：`targets` 看去处 → `plan` 看差异清单（不写）→ `apply` 带 `confirm: true` 才写 → 回读残差，`residual` 为 0 才算完成；`history`/`report` 读快照 |
 | `choerodon_estimate` | 改原始预估 / 剩余预估工时（小时） |
 | `choerodon_worklog` | 登记或查看工时日志：给 `workTime` 就是登记一条，不给就读已有流水与合计；`residualPrediction` 选剩余预估口径 |
 | `choerodon_activity` | 读操作记录：谁在什么时候把什么字段从什么改成什么；单独给 `assignees` 列出经办人变更，用来回答「这张单现在归谁、是谁分的」 |

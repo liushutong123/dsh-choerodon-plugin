@@ -321,6 +321,29 @@ equestRejection()，两种形态都认；宿主没提供这一层时按 503 拒�
   `force` 刷新丢掉累积底稿；「最近 200 条状态分布」的跳过逻辑把 `DEV-已完成`（594 条）误判成 0。
 - 附件下载走平台预签名地址（见上），不再是只能「复制文件名」的降级方案。
 
+## v1.4.0：种子数据去处（值集）与环境块状卡片
+
+建单/建会话时可以指定「种子数据写到哪个测试环境」，落库方式照 `dsh-hfins-cfg-migration` 的纪律：
+先看差异、确认才写、写完回读残差、全程留快照。**以本插件为主，hzero-mcp 不参与这条链路**
+（它没有 dry-run，值集写入是「传什么覆盖什么」）。
+
+- **去处来自测试环境登记**：不另存一份环境清单，`/seed/targets` 直接读 `test-environments.json`；
+  缺凭据的环境会标 `ready=false`，选得出来但写不进去。
+- **建单**：`choerodon_create_issue` 新增 `seed: { envId, spec?, apply? }`。只给去处就写进描述留痕；
+  给了规格且 `apply: true`，建单成功后立即落库，**落库失败不回滚工作项**，只在结果里说清。
+- **建会话**：`POST /worktree` 新增 `seedEnvId` / `seedSpec` / `seedApply`，会话首条消息多一段
+  「【种子数据】去处是测试环境…」，并写明先 `plan` 再 `apply`、残差为 0 才算完成。
+- **工具 `choerodon_seed`**：`targets` → `plan`（不写）→ `apply`（必须 `confirm: true`）→ `history` / `report`。
+- **值集规格随手贴**：Excel 直接复制的 Tab、竖线、逗号、分号、连续空格都认，表头可省、列序任意，
+  一次可贴多组；解析不了的行逐条报「第 N 行」。
+- **不删目标多余明细**：目标环境有、规格里没有的值只进 `extras` 报告；值集类型（IDP↔SQL/URL）不切换。
+- **测试环境页改成块状**：一块一个环境，整块可点即编辑（块内按钮 `stopPropagation`）；表单新增
+  `organizationId` 与「站点级部署」；每块多一个「值集」入口走同一个 plan → apply 弹窗。
+- **快照**：`$DSH_HOME/choerodon-harness/seed/<时间戳>-<plan|apply>/`，`report.md` / `plan.json` / `execute.log`，不自动清理。
+
+自测：`node tests/plugin-load.mjs`（14 项）、`node tests/seed-e2e.mjs`（23 项，本地假网关真跑 HTTP）、
+`node tests/seed-prompt.mjs`（13 项）。设计文档见 `docs/种子数据与测试环境块状卡片_设计文档.md`。
+
 ## v1.3.0：交付可核对（复核 / 幂等写回 / 任务记忆 / 开发记录 / 本机资产）
 
 对齐 Choerodon Harness 0.1.9 的三段写回与完成复核，换来的是「改得可查」，不是多几个按钮。

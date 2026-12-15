@@ -62,6 +62,7 @@ for (const name of [
   'choerodon_development',
   'choerodon_asset',
   'choerodon_read_output',
+  'choerodon_seed',
 ]) {
   check(`新工具已注册：${name}`, names.includes(name))
 }
