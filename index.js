@@ -9,10 +9,10 @@
 import { createServer } from 'node:http'
 import { connect as netConnect } from 'node:net'
 import { createDecipheriv, createECDH, createHash, hkdfSync, randomBytes, randomUUID } from 'node:crypto'
-import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { existsSync, openSync, closeSync, unlinkSync, statSync, appendFileSync, writeFileSync, readdirSync, readFileSync } from 'node:fs'
 import { hostname, homedir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { execFile } from 'node:child_process'
 import { listSpecs, loadSpec, planSelfCheck, runSelfCheck, saveSpec } from './devcheck.js'
 import { MEMORY_FIELDS, activeGoal, addEvidence, applyUpdate, changeGoal, loadMemory, memoryKey, memoryPrompt, saveMemory } from './lib/memory.js'
@@ -20,7 +20,11 @@ import { DeliveryLedger, commitWrite, pendingWrites, prepareWrite, reconcileWrit
 import { inlineOrSave, readOutput } from './lib/outputs.js'
 import { pull as assetPull, pushCommitted as assetPush, readRepoFile, status as assetStatus } from './lib/assets.js'
 import { reviewCompletion } from './lib/review.js'
-import { applyLov, normalizeSpec, parseSpecTable, planLov, prefixPath, renderPlanReport } from './lib/seed.js'
+import {
+  applyCode, applyEvt, applyImp, applyJob, applyLov, applyParam,
+  normalizeCodeSpec, normalizeEvtSpec, normalizeImpSpec, normalizeJobSpec, normalizeParamSpec, normalizeSpec,
+  parseSeedBundle, planCode, planEvt, planImp, planJob, planLov, planParam, prefixPath, renderPlanReport,
+} from './lib/seed.js'
 
 const OPENAI_ROUTE = 'choerodon'
 const ANTHROPIC_ROUTE = 'choerodon-anthropic'
@@ -96,7 +100,7 @@ const BASELINE_VERSION = 2
  * 所以写 1.2.0；这里的展示名沿用发布口径的 1.2.0.RELEASE，两边不一致是有意的，
  * 不要「顺手对齐」成一个。</p>
  */
-const HOST_VERSION = '1.2.0.RELEASE'
+const HOST_VERSION = '1.5.0'
 
 function statusRank(status) {
   const index = STATUS_RANK.indexOf(status.name)
@@ -2747,16 +2751,10 @@ export class ChoerodonPlugin {
     if (source && input.description === undefined) {
       description = `${description || ''}<p><br></p><p>—— 由 ${source.detail.num} 复制而来</p>`
     }
-    // 建单时选了「种子数据去处」：先把去处与规格记进描述，单本身可追溯；
-    // 真写环境放在建单成功之后（见本方法末尾），写失败不回滚已建的工作项。
-    const seedEnvId = String(input.seed?.envId ?? '').trim()
-    const seedSpecText = String(input.seed?.spec ?? '').trim()
-    const seedEnv = seedEnvId ? await this.plainTestEnv(seedEnvId) : null
-    if (seedEnvId && !seedEnv) throw new Error('没有这个测试环境（种子数据去处）')
-    if (seedEnv) {
-      const firstLine = seedSpecText.split(/\r?\n/).find((line) => line.trim()) ?? ''
-      const digest = firstLine ? `；规格首行：${firstLine.trim().slice(0, 120)}` : '；规格待补'
-      description = `${description || ''}<p><br></p><p>【种子数据去处】${escapeHtml(seedEnv.name)}（${escapeHtml(seedEnv.baseUrl)}）${escapeHtml(digest)}</p>`
+    // 种子数据只记一个开关：是否在开发完成后自动执行配置；目标环境由会话里的测试环境决定。
+    const seedAuto = input.seedAuto === true || input.seed?.auto === true
+    if (seedAuto) {
+      description = `${description || ''}<p><br></p><p>【种子数据】开发完成后自动配置：是（按会话所选测试环境执行；未选测试环境则只输出结构化数据包）</p>`
     }
     const assigneeInput = String(input.assignee ?? '').trim()
     const assignee = assigneeInput ? await this.resolveUser(assigneeInput) : null
@@ -2806,18 +2804,6 @@ export class ChoerodonPlugin {
     )
     if (!created?.issueId) throw new Error(text(created?.message, 300) || '服务端没有返回新工作项 id')
     const detail = await this.issue(String(created.issueId))
-    // 勾了「建单后立即落库」才写环境；失败只作为附加结论返回，工作项已经建成，不回收。
-    let seed = null
-    if (seedEnv && seedSpecText && input.seed?.apply === true) {
-      try {
-        const outcome = await this.seedApply({ envId: seedEnvId, specText: seedSpecText, confirm: true })
-        seed = { ok: outcome.ok, residual: outcome.residual, snapshot: outcome.snapshot?.dir ?? '', errors: outcome.errors }
-      } catch (error) {
-        seed = { ok: false, residual: null, snapshot: '', errors: [error instanceof Error ? error.message : String(error)] }
-      }
-    } else if (seedEnv) {
-      seed = { ok: true, pending: true, env: seedEnv.name }
-    }
     return {
       ok: true,
       issueId: String(created.issueId),
@@ -2828,7 +2814,7 @@ export class ChoerodonPlugin {
       assignee: detail.detail.assigneeName,
       priority: detail.detail.priority,
       copiedFrom: source ? { num: source.detail.num, summary: source.detail.summary } : null,
-      seed,
+      seed: seedAuto ? { ok: true, pending: true, auto: true } : null,
     }
   }
 
@@ -3772,8 +3758,6 @@ export class ChoerodonPlugin {
       .join('\n')
 
     const options = this.promptOptionsOf(input)
-    // 勾了「现在就写种子数据」：先落库再建会话，写失败只作附加结论（会话照建）。
-    const seedRun = await this.seedOnSession(options)
     const session = await this.createIssueSession({
       repoPath: root,
       worktreePath,
@@ -3836,7 +3820,6 @@ export class ChoerodonPlugin {
       promptError: session.promptError ?? '',
       workspaceId: session.workspaceId ?? '',
       workspaceError: session.workspaceError ?? '',
-      seed: seedRun,
       createdAt: Date.now(),
     }
     // 串号清理：同 createWorktreeLocked 里的处理，摘掉其它工作项指向本会话的引用。
@@ -4162,8 +4145,6 @@ export class ChoerodonPlugin {
     // 在仓库目录建一个会话，名字就是「编号 + 概要」，工作目录指向这个 worktree。
     // 不再单独注册同名工作区：会话本身就会挂在仓库这个工作区下面。
     const options = this.promptOptionsOf(input)
-    // 勾了「现在就写种子数据」：先落库再建会话，写失败只作附加结论（会话照建）。
-    const seedRun = await this.seedOnSession(options)
     const session = await this.createIssueSession({
       repoPath: root,
       worktreePath: target,
@@ -4206,7 +4187,6 @@ export class ChoerodonPlugin {
     result.workspaceId = session.workspaceId ?? ''
     result.workspaceError = session.workspaceError ?? ''
     result.promptOptions = session.promptOptions ?? null
-    result.seed = seedRun
 
     // 串号清理：固定分支模式下 2026-12-03 之前的记账键是「仓库|分支」，同一条
     // 固定分支（如 uat-24892）上后建的工作项会捡走先建工作项的会话，worktrees
@@ -4537,13 +4517,11 @@ export class ChoerodonPlugin {
     return { ok: true }
   }
 
-  /** 把建会话传入的选项归一：测试环境 id、种子数据去处与规格、是否改前端、是否复核、是否自动写回。 */
+  /** 把建会话传入的选项归一：测试环境 id、是否自动配置种子数据、是否改前端、是否复核、是否自动写回。 */
   promptOptionsOf(input = {}) {
     return {
       testEnvId: String(input.testEnvId ?? '').trim(),
-      seedEnvId: String(input.seedEnvId ?? '').trim(),
-      seedSpec: String(input.seedSpec ?? '').trim(),
-      seedApply: input.seedApply === true,
+      seedAuto: input.seedAuto === true,
       modifyFrontend: input.modifyFrontend === true,
       reviewCompletion: input.reviewCompletion === true,
       autoDeliver: input.autoDeliver === true,
@@ -4583,25 +4561,37 @@ export class ChoerodonPlugin {
     lines.push(promptOptions.modifyFrontend
       ? '【前端改动】允许修改前端代码，前端仓库在 cd .. 的 hfins-front 目录。'
       : '【前端改动】只输出接口修改文档，不修改任何前端代码。')
-    // 种子数据：去处来自测试环境登记，写入走 choerodon_seed（内部就是 /hpfm 值集接口），
-    // 不在 prompt 里放凭据，也不让模型自己拼请求。
-    if (promptOptions.seedEnvId) {
-      const seedEnv = await this.plainTestEnv(promptOptions.seedEnvId)
-      if (!seedEnv) {
-        lines.push('【种子数据】所选去处（测试环境）已不存在，请到猪齿鱼面板重新选择；本次不落种子数据。')
-      } else {
-        const prefix = prefixPath(seedEnv.organizationId ?? 0, seedEnv.siteLevel === true)
-        const spec = promptOptions.seedSpec
-          ? `\n本次要落的规格（值集，表格或 JSON 均可）：\n${promptOptions.seedSpec.slice(0, 4000)}`
-          : '\n本次没有预置规格：需要什么值集到现场按实体信息补，先给我看清单。'
-        lines.push(`【种子数据】去处是测试环境「${seedEnv.name}」（网关 ${seedEnv.baseUrl}，值集接口前缀 ${prefix}）。`
-          + '落库只走 choerodon_seed：先 action="plan" 传去处与规格，把差异清单给我看；'
-          + '我确认后 action="apply" 并带 confirm=true；返回 residual 不为 0 就是没写完，按 report 里的失败项重跑（幂等）。'
-          + '不要手工拼 /hpfm 请求，也不要在本地数据库里直接插值集表。'
-          + spec)
-      }
+    // 种子数据的目标环境直接复用会话选的测试环境；结构化数据包由 choerodon_seed 保存与落库，prompt 不带凭据。
+    const seedEnv = promptOptions.testEnvId ? await this.plainTestEnv(promptOptions.testEnvId) : null
+    const seedSchema = '结构化种子数据包格式：{"version":1,"items":['
+      + '{"kind":"lov","lovCode":"...","lovName":"...","lovTypeCode":"IDP","values":[{"value":"...","meaning":"...","orderSeq":10}]},'
+      + '{"kind":"imp","templateCode":"...","templateName":"...","templateType":"C","targets":[{"sheetIndex":1,"sheetName":"...",'
+      + '"lines":[{"columnIndex":1,"columnCode":"...","columnName":"...","columnType":"String"}]}]},'
+      + '{"kind":"job","jobCode":"...","executorCode":"...","glueType":"SIMPLE","jobHandler":"...","jobCron":"...","cycleFlag":1},'
+      + '{"kind":"param","parameterCode":"...","parameterName":"...","parameterType":"...","defaultValueCode":"...",'
+      + '"values":[{"levelCode":"SYSTEM","levelValue":"1","valueCode":"..."}]},'
+      + '{"kind":"evt","eventCode":"...","eventDescription":"...","enabledFlag":1,'
+      + '"rules":[{"orderSeq":1,"callType":"M","beanName":"...","methodName":"...","matchingRule":"1==1","enabledFlag":1}]},'
+      + '{"kind":"code","ruleCode":"...","ruleName":"...","dists":[{"levelCode":"GLOBAL","levelValue":"GLOBAL","enabledFlag":1,'
+      + '"details":[{"orderSeq":1,"fieldType":"CONSTANT","fieldValue":"..."}]}]}]}'
+    const seedSaveRule = '数据包保存时必须调 choerodon_seed action="save" 并传 dir=<本次文档落位目录的绝对路径>'
+      + '（<工作目录>/docs/NN-主题；没有文档落位时用 <工作目录>/docs），name 用 <工作项编号>-seed.json；'
+      + '文件必须落在项目 docs 下，不要写到 .dsh 或插件目录'
+    if (promptOptions.seedAuto && seedEnv) {
+      lines.push(`【种子数据】自动配置已开启。开发完成后把本次涉及的配置对象（值集 LOV（含 lov-spec 新建独立值集）、导入模板、调度任务、系统参数、事件规则、编码规则）整理成结构化种子数据包，`
+        + `并直接落到测试环境「${seedEnv.name}」（网关 ${seedEnv.baseUrl}）。${seedSchema}。`
+        + `${seedSaveRule}。流程只走 choerodon_seed：action="save" 保存数据包留档 → action="plan" 自己核对差异清单（不用再问我）→ `
+        + 'action="apply" 带 confirm=true 与 auto=true 直接执行；residual 必须为 0，不为 0 就按 report 里的失败项修完重跑（幂等）。'
+        + '本次开发没有涉及配置对象时直接说明「无需种子数据」。不要手工拼 /hpfm、/himp 请求，也不要直接写数据库。')
+    } else if (promptOptions.seedAuto) {
+      lines.push('【种子数据】自动配置已开启，但本次没有选择测试环境，无法自动落库：开发完成后把本次涉及的配置对象'
+        + `（值集 LOV / lov-spec、导入模板、调度任务、系统参数、事件规则、编码规则）整理成结构化种子数据包（${seedSchema}），`
+        + `${seedSaveRule}，保存后给出路径，提醒我在「测试环境 → 种子数据」手动执行。`)
     } else {
-      lines.push('【种子数据】本次没有指定去处，不需要往任何测试环境写种子数据；需要时先问我写到哪个环境。')
+      lines.push('【种子数据】未开启自动配置：开发完成后不写任何环境，只把本次涉及的配置对象（值集 LOV / lov-spec、导入模板、调度任务、系统参数、事件规则、编码规则）整理成'
+        + `插件结构化种子数据包（${seedSchema}），调用 choerodon_seed action="save" 保存成文件，`
+        + `${seedSaveRule}；保存后给出路径与摘要，我在「测试环境 → 种子数据」里选这个数据包手动执行。`
+        + '本次开发没有涉及配置对象时直接说明「无需种子数据」。')
     }
     lines.push(promptOptions.reviewCompletion
       ? '【完成复核】本次开启复核。在说「做完了」之前先调 choerodon_review_completion，'
@@ -5134,7 +5124,7 @@ export class ChoerodonPlugin {
       const cached = SEED_TOKEN_CACHE.get(cacheKey)
       if (cached && cached.expiresAt > Date.now()) return cached.token
       const basic = Buffer.from('localhost:secret').toString('base64')
-      const res = await fetch(new URL('/oauth/oauth/token', base), {
+      const res = await fetch(`${base}/oauth/oauth/token`, {
         method: 'POST',
         headers: { Authorization: `Basic ${basic}`, 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
         body: new URLSearchParams({ grant_type: 'password', username: env.username, password: env.password, scope: 'default' }),
@@ -5184,26 +5174,266 @@ export class ChoerodonPlugin {
     return { items }
   }
 
-  /** 解析规格文本并按环境现状对比，不写任何数据。 */
+  /** 种子数据包索引目录：$DSH_HOME/choerodon-harness/seed/bundles/index.json；数据文件本身落在项目 docs 下。 */
+  seedBundleDir() {
+    return join(dataDir(), 'seed', 'bundles')
+  }
+
+  /** 索引里只记文件名与 docs 下的路径，避免把种子数据内容留在 DSH_HOME。 */
+  async readSeedIndex() {
+    try {
+      const parsed = JSON.parse(await readFile(join(this.seedBundleDir(), 'index.json'), 'utf8'))
+      return Array.isArray(parsed?.items) ? parsed.items : []
+    } catch {
+      return []
+    }
+  }
+
+  async writeSeedIndex(items) {
+    const dir = this.seedBundleDir()
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'index.json'), JSON.stringify({ version: 1, items }, null, 2), 'utf8')
+  }
+
+  /**
+   * 解析种子数据包保存目录：只允许项目 docs 下的路径。
+   *
+   * <p>优先用 dir（绝对路径或配合 workdir 的相对路径）；省略时按 issue 找已登记工作项的文档落位。</p>
+   */
+  resolveSeedDocsDir(input = {}) {
+    let dir = String(input.dir ?? input.docDir ?? '').trim()
+    const workdir = String(input.workdir ?? input.workDir ?? input.root ?? '').trim()
+    if (!dir && input.issue) {
+      const wanted = String(input.issue).trim().toLowerCase()
+      const record = (this.state.worktrees ?? []).find((row) => {
+        const issueId = String(row.issueId ?? '').toLowerCase()
+        const issueNum = String(row.issueNum ?? '').toLowerCase()
+        return issueId === wanted || issueNum === wanted
+      })
+      if (!record?.path) {
+        throw new Error(`没有找到工作项 ${input.issue} 的本地工作目录，保存种子数据请传 dir（项目 docs 目录的绝对路径）`)
+      }
+      const relative = String(record.docTarget ?? '').replace(/\\/g, '/').replace(/^\.?\//, '')
+      dir = relative ? join(record.path, ...relative.split('/')) : join(record.path, 'docs')
+    }
+    if (!dir) {
+      throw new Error('保存种子数据要指定项目 docs 目录：传 dir（如 <工作目录>/docs/NN-主题）')
+    }
+    if (!isAbsolute(dir) && workdir) dir = join(workdir, dir)
+    const resolved = resolve(dir)
+    const segments = resolved.split(/[\\/]/).map((segment) => segment.toLowerCase())
+    if (!segments.includes('docs')) {
+      throw new Error(`种子数据必须保存到项目 docs 目录下：${resolved}`)
+    }
+    return resolved
+  }
+
+  /** 保存结构化种子数据包到项目 docs 目录：先逐项校验再落盘，坏数据不进盘；DSH_HOME 只留索引。 */
+  async seedSaveBundle(input = {}) {
+    const parsed = parseSeedBundle(input.bundle ?? input.specText ?? '')
+    if (!parsed.items.length) throw new Error(parsed.errors[0] ?? '种子数据包为空')
+    const summary = { lov: 0, imp: 0, job: 0, param: 0, evt: 0, code: 0, items: [] }
+    for (const item of parsed.items) {
+      if (item.kind === 'lov') {
+        const spec = normalizeSpec(item)
+        summary.lov += 1
+        summary.items.push({ kind: 'lov', code: spec.header.lovCode, name: spec.header.lovName, values: spec.values.length })
+      } else if (item.kind === 'imp') {
+        const spec = normalizeImpSpec(item)
+        summary.imp += 1
+        summary.items.push({
+          kind: 'imp',
+          code: spec.header.templateCode,
+          name: spec.header.templateName,
+          sheets: spec.targets.length,
+          columns: spec.targets.reduce((count, target) => count + target.lines.length, 0),
+        })
+      } else if (item.kind === 'job') {
+        const spec = normalizeJobSpec(item)
+        summary.job += 1
+        summary.items.push({ kind: 'job', code: spec.jobCode, name: spec.description || spec.jobCode, executor: spec.executorCode })
+      } else if (item.kind === 'param') {
+        const spec = normalizeParamSpec(item)
+        summary.param += 1
+        summary.items.push({ kind: 'param', code: spec.parameterCode, name: spec.parameterName, values: spec.values.length })
+      } else if (item.kind === 'evt') {
+        const spec = normalizeEvtSpec(item)
+        summary.evt += 1
+        summary.items.push({ kind: 'evt', code: spec.eventCode, name: spec.eventDescription, rules: spec.rules.length })
+      } else if (item.kind === 'code') {
+        const spec = normalizeCodeSpec(item)
+        summary.code += 1
+        summary.items.push({
+          kind: 'code',
+          code: spec.ruleCode,
+          name: spec.ruleName,
+          dists: spec.dists.length,
+          segments: spec.dists.reduce((count, dist) => count + dist.details.length, 0),
+        })
+      } else {
+        throw new Error(`不支持的种子配置类型：${item.kind}（当前支持 lov / lov-spec / imp / job / param / evt / code）`)
+      }
+    }
+    const rawName = String(input.name ?? input.bundleName ?? (input.issue ? `${input.issue}-seed` : '')).trim()
+    const safeName = rawName.replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+/, '').slice(0, 80)
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    let fileName = safeName
+      ? (safeName.toLowerCase().endsWith('.json') ? safeName : `${safeName}.json`)
+      : `${stamp}-seed.json`
+    const dir = this.resolveSeedDocsDir(input)
+    await mkdir(dir, { recursive: true })
+    const index = await this.readSeedIndex()
+    let path = join(dir, fileName)
+    const hasConflict = () => index.some((row) => row.name === fileName
+      && resolve(String(row.path ?? '')) !== resolve(path))
+    if (hasConflict()) {
+      const stem = fileName.replace(/\.json$/i, '')
+      let suffix = 2
+      do {
+        fileName = `${stem}-${suffix}.json`
+        path = join(dir, fileName)
+        suffix += 1
+      } while (hasConflict())
+    }
+    const bundle = { version: 1, generatedAt: new Date().toISOString(), items: parsed.items }
+    await writeFile(path, JSON.stringify(bundle, null, 2), 'utf8')
+    const nextIndex = [
+      { name: fileName, path, issue: String(input.issue ?? input.bundleName ?? '').trim(), createdAt: Date.now() },
+      ...index.filter((row) => row.name !== fileName && resolve(String(row.path ?? '')) !== path),
+    ].slice(0, 100)
+    await this.writeSeedIndex(nextIndex)
+    return { ok: true, name: fileName, path, summary, errors: parsed.errors }
+  }
+
+  /** 列出已保存的种子数据包（索引 + 旧版 seed/bundles 目录兼容），新的在前。 */
+  async seedListBundles() {
+    const items = []
+    const seen = new Set()
+    for (const entry of await this.readSeedIndex()) {
+      const path = String(entry?.path ?? '')
+      if (!path) continue
+      try {
+        const info = await stat(path)
+        items.push({
+          name: String(entry.name ?? basename(path)),
+          path,
+          issue: String(entry.issue ?? ''),
+          size: info.size,
+          createdAt: Math.round(info.mtimeMs),
+        })
+        seen.add(resolve(path))
+      } catch {
+        // 文件在 docs 里被删或移动：索引项跳过，不影响其余清单
+      }
+    }
+    const dir = this.seedBundleDir()
+    let names = []
+    try {
+      names = (await readdir(dir)).filter((name) => name.endsWith('.json') && name !== 'index.json').sort().reverse()
+    } catch {
+      names = []
+    }
+    for (const name of names.slice(0, 50)) {
+      try {
+        const path = join(dir, name)
+        if (seen.has(resolve(path))) continue
+        const info = await stat(path)
+        items.push({ name, path, issue: '', size: info.size, createdAt: Math.round(info.mtimeMs) })
+      } catch {
+        // 文件在扫描期间被删：跳过这一个，不影响其余清单
+      }
+    }
+    return { items: items.sort((a, b) => b.createdAt - a.createdAt).slice(0, 50) }
+  }
+
+  /** 按文件名读种子数据包：先查索引里的 docs 路径，再回退旧版 seed/bundles 目录。 */
+  async seedGetBundle(name) {
+    const wanted = String(name ?? '').trim()
+    if (!wanted || wanted !== basename(wanted) || wanted.includes('..')) throw new Error('种子数据包名不合法')
+    const fileName = wanted.toLowerCase().endsWith('.json') ? wanted : `${wanted}.json`
+    const indexed = (await this.readSeedIndex()).find((row) => row.name === fileName || row.name === wanted)
+    const path = indexed?.path ? String(indexed.path) : join(this.seedBundleDir(), fileName)
+    try {
+      const bundle = JSON.parse(await readFile(path, 'utf8'))
+      return { ok: true, name: fileName, path, bundle }
+    } catch (error) {
+      if (error.code === 'ENOENT') throw new Error(`找不到种子数据包：${fileName}`)
+      throw error
+    }
+  }
+
+  /** 对比一条结构化配置项（lov 值集 / imp 导入模板）。 */
+  async seedPlanItem(api, item, org, site) {
+    if (item.kind === 'lov') {
+      return planLov({ api, spec: normalizeSpec(item), org, site })
+    }
+    if (item.kind === 'imp') {
+      return planImp({ api, spec: normalizeImpSpec(item) })
+    }
+    if (item.kind === 'job') {
+      return planJob({ api, spec: normalizeJobSpec(item) })
+    }
+    if (item.kind === 'param') {
+      return planParam({ api, spec: normalizeParamSpec(item), org })
+    }
+    if (item.kind === 'evt') {
+      return planEvt({ api, spec: normalizeEvtSpec(item) })
+    }
+    if (item.kind === 'code') {
+      return planCode({ api, spec: normalizeCodeSpec(item) })
+    }
+    throw new Error(`不支持的种子配置类型：${item.kind}（当前支持 lov / lov-spec / imp / job / param / evt / code）`)
+  }
+
+  /** 写入一条结构化配置项，返回 applyLov / applyImp 的结果。 */
+  async seedApplyItem(api, item, org, site) {
+    if (item.kind === 'lov') {
+      const spec = normalizeSpec(item)
+      const plan = await planLov({ api, spec, org, site })
+      return applyLov({ api, spec, plan, org, site })
+    }
+    if (item.kind === 'imp') {
+      const spec = normalizeImpSpec(item)
+      const plan = await planImp({ api, spec })
+      return applyImp({ api, spec, plan })
+    }
+    if (item.kind === 'job') {
+      const spec = normalizeJobSpec(item)
+      const plan = await planJob({ api, spec })
+      return applyJob({ api, spec, plan })
+    }
+    if (item.kind === 'param') {
+      const spec = normalizeParamSpec(item)
+      const plan = await planParam({ api, spec, org })
+      return applyParam({ api, spec, plan, org })
+    }
+    if (item.kind === 'evt') {
+      const spec = normalizeEvtSpec(item)
+      const plan = await planEvt({ api, spec })
+      return applyEvt({ api, spec, plan })
+    }
+    if (item.kind === 'code') {
+      const spec = normalizeCodeSpec(item)
+      const plan = await planCode({ api, spec })
+      return applyCode({ api, spec, plan })
+    }
+    throw new Error(`不支持的种子配置类型：${item.kind}（当前支持 lov / lov-spec / imp / job / param / evt / code）`)
+  }
+
+  /** 解析结构化种子数据包并按环境现状对比，不写任何数据。 */
   async seedPlan(input = {}) {
     const picked = await this.seedPrepare(input)
     const plans = []
     const problems = [...picked.errors]
-    for (const raw of picked.specs) {
-      let spec = null
+    for (const item of picked.items) {
+      const label = item?.lovCode ?? item?.templateCode ?? item?.kind ?? '配置项'
       try {
-        spec = normalizeSpec(raw)
+        plans.push(await this.seedPlanItem(picked.api, item, picked.org, picked.site))
       } catch (error) {
-        problems.push(`${raw?.lovCode ?? '规格'}：${error instanceof Error ? error.message : String(error)}`)
-        continue
-      }
-      try {
-        plans.push(await planLov({ api: picked.api, spec, org: picked.org, site: picked.site }))
-      } catch (error) {
-        problems.push(`${spec.header.lovCode}：${error instanceof Error ? error.message : String(error)}`)
+        problems.push(`${label}：${error instanceof Error ? error.message : String(error)}`)
       }
     }
-    if (!plans.length) throw new Error(`没有可对比的规格：${problems.join('；') || '规格为空'}`)
+    if (!plans.length) throw new Error(`没有可对比的配置项：${problems.join('；') || '种子数据为空'}`)
     const report = renderPlanReport({ env: picked.masked, org: picked.org, site: picked.site, plans, errors: problems })
     const residual = plans.reduce((sum, plan) => sum + plan.residual, 0)
     const snapshot = await this.seedSnapshot('plan', { report, plan: plans })
@@ -5232,26 +5462,19 @@ export class ChoerodonPlugin {
     const log = []
     const problems = [...picked.errors]
     let residual = 0
-    for (const raw of picked.specs) {
-      let spec = null
+    for (const item of picked.items) {
+      const label = item?.lovCode ?? item?.templateCode ?? item?.kind ?? '配置项'
       try {
-        spec = normalizeSpec(raw)
-      } catch (error) {
-        problems.push(`${raw?.lovCode ?? '规格'}：${error instanceof Error ? error.message : String(error)}`)
-        continue
-      }
-      try {
-        const plan = await planLov({ api: picked.api, spec, org: picked.org, site: picked.site })
-        const outcome = await applyLov({ api: picked.api, spec, plan, org: picked.org, site: picked.site })
+        const outcome = await this.seedApplyItem(picked.api, item, picked.org, picked.site)
         plans.push(outcome.after)
         log.push(...outcome.log)
         problems.push(...outcome.errors)
         residual += outcome.residual
       } catch (error) {
-        problems.push(`${spec.header.lovCode}：${error instanceof Error ? error.message : String(error)}`)
+        problems.push(`${label}：${error instanceof Error ? error.message : String(error)}`)
       }
     }
-    if (!plans.length) throw new Error(`没有写成功的值集：${problems.join('；') || '规格为空'}`)
+    if (!plans.length) throw new Error(`没有写成功的配置项：${problems.join('；') || '种子数据为空'}`)
     const report = renderPlanReport({
       env: picked.masked,
       org: picked.org,
@@ -5277,27 +5500,21 @@ export class ChoerodonPlugin {
     }
   }
 
-  /** 建会话时勾了「现在就写」才落库；不勾就只把去处带进 prompt，由会话里先看差异再决定。 */
-  async seedOnSession(options) {
-    if (!options?.seedApply || !options.seedEnvId || !options.seedSpec) return null
-    try {
-      const outcome = await this.seedApply({ envId: options.seedEnvId, specText: options.seedSpec, confirm: true })
-      return { ok: outcome.ok, residual: outcome.residual, snapshot: outcome.snapshot?.dir ?? '', errors: outcome.errors }
-    } catch (error) {
-      return { ok: false, residual: null, snapshot: '', errors: [error instanceof Error ? error.message : String(error)] }
-    }
-  }
-
-  /** plan 与 apply 共用的前置：找环境、解析规格、定前缀。 */
+  /** plan 与 apply 共用的前置：找环境、解析种子数据包（对象 / JSON 文本 / 已保存包名）、定前缀。 */
   async seedPrepare(input = {}) {
     const env = await this.plainTestEnv(input.envId)
-    if (!env) throw new Error(input.envId ? '没有这个测试环境' : '先选一个种子数据去处（测试环境）')
-    const { specs, errors } = parseSpecTable(String(input.specText ?? ''))
-    if (!specs.length) throw new Error(errors[0] ?? '规格里没有解析到任何值集')
+    if (!env) throw new Error(input.envId ? '没有这个测试环境' : '先选一个目标测试环境')
+    let source = input.bundle ?? input.specText ?? ''
+    const bundleName = String(input.bundleId ?? input.bundleName ?? input.name ?? '').trim()
+    if (bundleName && (source === '' || source === null || source === undefined)) {
+      source = (await this.seedGetBundle(bundleName)).bundle
+    }
+    const { items, errors } = parseSeedBundle(source)
+    if (!items.length) throw new Error(errors[0] ?? '种子数据里没有解析到任何配置项')
     const orgInput = Number(input.org)
     const org = Number.isInteger(orgInput) && orgInput >= 0 ? orgInput : (env.organizationId ?? 0)
     const site = input.site === true || env.siteLevel === true
-    return { env, masked: this.maskedEnv(env), specs, errors, org, site, api: this.seedApi(env) }
+    return { env, masked: this.maskedEnv(env), items, errors, org, site, api: this.seedApi(env) }
   }
 
   /**
@@ -5382,7 +5599,7 @@ export class ChoerodonPlugin {
       // 把「本次进程里到底有哪些能力」报给界面，两边对不上就能当场看出来。
       host: {
         version: HOST_VERSION,
-        features: ['worklog', 'activity', 'inbox', 'attachment', 'attachment-download', 'subissue', 'links', 'search', 'dict', 'fields', 'type', 'companion', 'skills', 'test-env'],
+        features: ['worklog', 'activity', 'inbox', 'attachment', 'attachment-download', 'subissue', 'links', 'search', 'dict', 'fields', 'type', 'companion', 'skills', 'test-env', 'seed-bundle'],
         startedAt: this.startedAt,
       },
     }
@@ -5408,6 +5625,9 @@ async function dispatch(plugin, req, res) {
   }
   // 种子数据（值集）：去处来自测试环境，写入走同一套 plan → apply → 残差回读。
   if (method === 'GET' && path === '/seed/targets') return replyJson(res, 200, await plugin.seedTargets())
+  if (method === 'GET' && path === '/seed/bundles') return replyJson(res, 200, await plugin.seedListBundles())
+  if (method === 'POST' && path === '/seed/bundles/save') return replyJson(res, 200, await plugin.seedSaveBundle(await readBody(req)))
+  if (method === 'GET' && path === '/seed/bundle') return replyJson(res, 200, await plugin.seedGetBundle(url.searchParams.get('name')))
   if (method === 'POST' && path === '/seed/plan') return replyJson(res, 200, await plugin.seedPlan(await readBody(req)))
   if (method === 'POST' && path === '/seed/apply') return replyJson(res, 200, await plugin.seedApply(await readBody(req)))
   if (method === 'GET' && path === '/seed/history') {
@@ -7941,17 +8161,9 @@ export function apply(ctx, config) {
           estimatedStart: { type: 'string', description: '预计开始时间，如 2026-11-26 00:00:00。' },
           estimatedEnd: { type: 'string', description: '预计结束时间，如 2026-11-30 00:00:00。' },
           copyFrom: { type: 'string', description: '复制来源的工作项编号或 id；给了就是「按它复制一份」。' },
-          seed: {
-            type: 'object',
-            description: '种子数据去处（可选）：选一个测试环境，值集等种子数据就落到那里。只填 envId 表示只记录去处；'
-              + '同时给 spec 且 apply=true 就在建单成功后立即写进该环境。',
-            properties: {
-              envId: { type: 'string', description: '测试环境 id，先用 choerodon_seed action="targets" 取。' },
-              spec: { type: 'string', description: '值集规格：表格文本或 JSON，与 choerodon_seed 的 specText 同格式。' },
-              apply: { type: 'boolean', description: 'true = 建单后立刻把种子数据写进该环境（等价于 seedApply confirm=true）。' },
-            },
-            required: ['envId'],
-            additionalProperties: false,
+          seedAuto: {
+            type: 'boolean',
+            description: 'true = 开发完成后自动执行种子数据配置（值集 LOV、导入模板等）；false/不传 = 只输出结构化种子数据包，由人在测试环境页手动执行。',
           },
         },
         additionalProperties: false,
@@ -7974,7 +8186,7 @@ export function apply(ctx, config) {
           copyFrom: args?.copyFrom,
           componentIds: args?.componentIds,
           labelIds: args?.labelIds,
-          seed: args?.seed,
+          seedAuto: args?.seedAuto,
           reporter: args?.reporter,
           sprintId: args?.sprintId,
           parentIssueId: args?.parentIssueId,
@@ -8198,27 +8410,58 @@ export function apply(ctx, config) {
     register({
       name: 'choerodon_seed',
       description:
-        '往测试环境落种子数据（目前是值集：值集头 + 独立值集明细）。去处就是「测试环境」里登记的环境。' +
-        '固定三步：action="targets" 看去处 → action="plan" 传规格看差异清单（不写） → ' +
-        'action="apply" 带 confirm=true 才写，写完回读残差，residual 为 0 才算完成。' +
-        '规格可以是值集表格文本（值|含义|描述|排序，一次可贴多组）或整段 JSON。' +
-        'used for 建单后造测试数据、把值集补到测试环境、核对某环境值集与规格是否一致。',
+        '往测试环境落结构化种子数据包，支持七类配置：kind="lov"（值集头+明细，kind="lov-spec" 同义）、kind="imp"（导入模板头+Sheet页+列）、' +
+        'kind="job"（调度任务）、kind="param"（系统参数定义+可选参数值）、kind="evt"（事件规则头+规则行）、kind="code"（编码规则头+层级+规则段）；旧的纯值集表格文本也兼容。' +
+        '目标环境就是「测试环境」里登记的环境。每个对象固定纪律：先 plan 看差异（不写）→ apply 带 confirm=true 或 auto=true 才写 → ' +
+        '回读残差 residual 为 0 才算完成。' +
+        '结构化种子数据包格式：{"version":1,"items":[{"kind":"lov","lovCode":"HFINS.XXX","lovName":"名称",' +
+        '"lovTypeCode":"IDP","values":[{"value":"A","meaning":"甲","orderSeq":10}]},' +
+        '{"kind":"imp","templateCode":"RA.CUX_XXX","templateName":"模板名","templateType":"C",' +
+        '"targets":[{"sheetIndex":1,"sheetName":"Sheet1","lines":[{"columnIndex":1,"columnCode":"COL_A",' +
+        '"columnName":"列A","columnType":"String"}]}]},' +
+        '{"kind":"job","jobCode":"...","executorCode":"...","glueType":"SIMPLE","jobHandler":"...","jobCron":"...","cycleFlag":1},' +
+        '{"kind":"param","parameterCode":"...","parameterName":"...","parameterType":"...","defaultValueCode":"...",' +
+        '"values":[{"levelCode":"SYSTEM","levelValue":"1","valueCode":"..."}]},' +
+        '{"kind":"evt","eventCode":"...","eventDescription":"...","enabledFlag":1,' +
+        '"rules":[{"orderSeq":1,"callType":"M","beanName":"...","methodName":"...","matchingRule":"1==1","enabledFlag":1}]},' +
+        '{"kind":"code","ruleCode":"...","ruleName":"...","dists":[{"levelCode":"GLOBAL","levelValue":"GLOBAL","enabledFlag":1,' +
+        '"details":[{"orderSeq":1,"fieldType":"CONSTANT","fieldValue":"..."}]}]}]}。' +
+        'action="save" 把数据包保存到项目 docs 目录（传 dir=文档落位目录绝对路径或传 issue 按工作项文档落位解析；不写环境），' +
+        'action="bundles" 列出已保存数据包，plan/apply 传 name 表示用已保存的数据包。' +
+        'used for 开发完成后自动配置七类种子数据、开发未开自动配置时输出结构化数据包、在测试环境手工执行种子数据。',
       parameters: {
         type: 'object',
         properties: {
           action: {
             type: 'string',
-            enum: ['targets', 'plan', 'apply', 'history', 'report'],
-            description: 'targets 列种子去处；plan 只对比不写；apply 执行写入（必须带 confirm）；history 列最近快照；report 读快照文件。',
+            enum: ['targets', 'save', 'bundles', 'plan', 'apply', 'history', 'report'],
+            description: 'targets 列测试环境；save 保存结构化种子数据包；bundles 列已保存数据包；plan 只对比不写；apply 执行写入（confirm=true 或 auto=true）；history 列最近快照；report 读快照文件。',
           },
           envId: { type: 'string', description: '种子数据去处（测试环境 id），targets 里取。plan/apply 必填。' },
+          bundle: {
+            type: 'string',
+            description: '结构化种子数据包 JSON 字符串（items 数组，支持 kind=lov / imp）；传给 save、plan、apply。',
+          },
+          name: {
+            type: 'string',
+            description: 'save 时作为数据包文件名（可省略，省略按时间戳命名）；plan/apply 时不给 bundle/specText 就按这个名字读取已保存数据包。',
+          },
+          dir: {
+            type: 'string',
+            description: 'action=save 用：项目 docs 目录（通常为 <工作目录>/<文档落位>，如 <工作目录>/docs/25-主题）的绝对路径；路径必须包含 docs 段。',
+          },
+          issue: {
+            type: 'string',
+            description: 'action=save 用：工作项编号；省略 dir 时按该工作项的本地工作目录与文档落位解析 docs 目录，文件名默认 <工作项编号>-seed.json。',
+          },
           specText: {
             type: 'string',
-            description: '值集规格：直接粘贴表格文本（值|含义|描述|排序，多组以「1. HFINS.XXX（名称）」开头）或整段 JSON。plan/apply 必填。',
+            description: '兼容字段：旧的纯值集表格文本或 JSON；优先用 bundle。',
           },
           org: { type: 'string', description: 'organizationId（租户级接口前缀的组织段）；不传用环境上登记的值，默认 0。' },
           site: { type: 'boolean', description: '站点级部署：接口路径不带组织段。不传按环境登记判断。' },
-          confirm: { type: 'boolean', description: 'action=apply 必须为 true，表示已看过 plan 的差异清单。' },
+          confirm: { type: 'boolean', description: 'action=apply 时为 true，表示已看过 plan 的差异清单。' },
+          auto: { type: 'boolean', description: '自动配置模式：true 时 action=apply 视为已预授权，等价 confirm=true（会话勾选自动配置后用）。' },
           dir: { type: 'string', description: 'action=report 用：快照目录（history 里给）。' },
           file: { type: 'string', enum: ['report.md', 'plan.json', 'execute.log'], description: 'action=report 用，默认 report.md。' },
           limit: { type: 'number', description: 'action=history 用：列几条，默认 10。' },
@@ -8231,13 +8474,40 @@ export function apply(ctx, config) {
         await plugin.ready
         const action = String(args.action ?? '')
         if (action === 'targets') return plugin.seedTargets()
-        if (action === 'plan') return plugin.seedPlan({ envId: args.envId, specText: args.specText, org: args.org, site: args.site })
+        if (action === 'save') {
+          return plugin.seedSaveBundle({
+            bundle: args.bundle,
+            specText: args.specText,
+            name: args.name,
+            dir: args.dir,
+            issue: args.issue,
+          })
+        }
+        if (action === 'bundles') return plugin.seedListBundles()
+        if (action === 'plan') {
+          return plugin.seedPlan({
+            envId: args.envId,
+            bundle: args.bundle,
+            bundleName: args.name,
+            specText: args.specText,
+            org: args.org,
+            site: args.site,
+          })
+        }
         if (action === 'apply') {
-          return plugin.seedApply({ envId: args.envId, specText: args.specText, org: args.org, site: args.site, confirm: args.confirm })
+          return plugin.seedApply({
+            envId: args.envId,
+            bundle: args.bundle,
+            bundleName: args.name,
+            specText: args.specText,
+            org: args.org,
+            site: args.site,
+            confirm: args.confirm === true || args.auto === true,
+          })
         }
         if (action === 'history') return plugin.seedHistory(args.limit)
         if (action === 'report') return plugin.seedReport(args.dir, args.file)
-        throw new Error(`不认识的 action：${action}；可选 targets / plan / apply / history / report`)
+        throw new Error(`不认识的 action：${action}；可选 targets / save / bundles / plan / apply / history / report`)
       },
     })
     register({

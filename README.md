@@ -321,28 +321,29 @@ equestRejection()，两种形态都认；宿主没提供这一层时按 503 拒�
   `force` 刷新丢掉累积底稿；「最近 200 条状态分布」的跳过逻辑把 `DEV-已完成`（594 条）误判成 0。
 - 附件下载走平台预签名地址（见上），不再是只能「复制文件名」的降级方案。
 
-## v1.4.0：种子数据去处（值集）与环境块状卡片
+## v1.5.0：七类种子数据结构化数据包与自动配置
 
-建单/建会话时可以指定「种子数据写到哪个测试环境」，落库方式照 `dsh-hfins-cfg-migration` 的纪律：
-先看差异、确认才写、写完回读残差、全程留快照。**以本插件为主，hzero-mcp 不参与这条链路**
-（它没有 dry-run，值集写入是「传什么覆盖什么」）。
+种子数据覆盖七类配置对象：`lov`（值集，`lov-spec` 同义）、`imp`（导入模板）、`job`（调度任务）、
+`param`（系统参数定义+显式参数值）、`evt`（事件规则）、`code`（编码规则），统一用
+`{ version: 1, items: [...] }` 结构化数据包表达，纪律照 `dsh-hfins-cfg-migration`：按业务编码对齐、
+先看差异、确认/自动执行才写、写完回读残差、全程留快照，目标多出的下级行只报告不删。
 
-- **去处来自测试环境登记**：不另存一份环境清单，`/seed/targets` 直接读 `test-environments.json`；
-  缺凭据的环境会标 `ready=false`，选得出来但写不进去。
-- **建单**：`choerodon_create_issue` 新增 `seed: { envId, spec?, apply? }`。只给去处就写进描述留痕；
-  给了规格且 `apply: true`，建单成功后立即落库，**落库失败不回滚工作项**，只在结果里说清。
-- **建会话**：`POST /worktree` 新增 `seedEnvId` / `seedSpec` / `seedApply`，会话首条消息多一段
-  「【种子数据】去处是测试环境…」，并写明先 `plan` 再 `apply`、残差为 0 才算完成。
-- **工具 `choerodon_seed`**：`targets` → `plan`（不写）→ `apply`（必须 `confirm: true`）→ `history` / `report`。
-- **值集规格随手贴**：Excel 直接复制的 Tab、竖线、逗号、分号、连续空格都认，表头可省、列序任意，
-  一次可贴多组；解析不了的行逐条报「第 N 行」。
-- **不删目标多余明细**：目标环境有、规格里没有的值只进 `extras` 报告；值集类型（IDP↔SQL/URL）不切换。
-- **测试环境页改成块状**：一块一个环境，整块可点即编辑（块内按钮 `stopPropagation`）；表单新增
-  `organizationId` 与「站点级部署」；每块多一个「值集」入口走同一个 plan → apply 弹窗。
-- **快照**：`$DSH_HOME/choerodon-harness/seed/<时间戳>-<plan|apply>/`，`report.md` / `plan.json` / `execute.log`，不自动清理。
+- **会话/建单选项只有一个勾选框**：`seedAuto`「开发完成后自动配置种子数据」，不再提供种子去处下拉框；
+  目标环境复用所选「测试环境」。
+- **自动配置**：勾选且选了测试环境时，会话提示词要求开发完成后整理结构化种子数据包，走 `choerodon_seed`：
+  `save` 留档 → `plan` 自行核对差异 → `apply`（`confirm=true`/`auto=true`）直接执行，残差为 0 才算完成。
+- **手动配置**：未勾选（或未选测试环境）时只输出/保存结构化数据包；之后在「测试环境 → 种子数据」弹窗
+  选择已保存数据包、上传 JSON 或粘贴文本，① 查看差异 → ② 确认写入。
+- **工具 `choerodon_seed`**：`targets` / `save` / `bundles` / `plan` / `apply` / `history` / `report`。
+- **数据包落盘**：保存到项目 `docs` 目录（本次文档落位 `docs/NN-主题`，无文档落位时 `<工作目录>/docs`），
+  `save` 传 `dir` 绝对路径或 `issue` 解析；`$DSH_HOME/choerodon-harness/seed/bundles/index.json` 只记索引。
+  快照仍在 `$DSH_HOME/choerodon-harness/seed/<时间戳>-<plan|apply>/`，不自动清理。
+- **修复**：OAuth 取 token 改为字符串拼接 `${base}/oauth/oauth/token`，保留网关前缀（如 `/gtw`）；
+  写入后回读残差非 0 时重试 3 次，规避平台列表查询短暂延迟造成的假失败。
 
-自测：`node tests/plugin-load.mjs`（14 项）、`node tests/seed-e2e.mjs`（23 项，本地假网关真跑 HTTP）、
-`node tests/seed-prompt.mjs`（13 项）。设计文档见 `docs/种子数据与测试环境块状卡片_设计文档.md`。
+自测：`node tests/plugin-load.mjs`（14 项）、`node tests/seed-prompt.mjs`（24 项）、
+`node tests/seed-e2e.mjs`（66 项，本地假网关覆盖七类对象 plan/apply/幂等/extras/更新）。
+详见 `docs/种子数据结构化数据包与自动配置.md`。
 
 ## v1.3.0：交付可核对（复核 / 幂等写回 / 任务记忆 / 开发记录 / 本机资产）
 
