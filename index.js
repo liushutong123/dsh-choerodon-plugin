@@ -3815,6 +3815,7 @@ export class ChoerodonPlugin {
       sessionTitle: session.title ?? '',
       sessionError: session.error ?? '',
       sessionReused: session.reused === true,
+      ...(options.workMode === 'frontend' ? { promptOptions: session.promptOptions } : {}),
       presetError: session.presetError ?? '',
       directoryError: session.directoryError ?? '',
       promptError: session.promptError ?? '',
@@ -4274,7 +4275,9 @@ export class ChoerodonPlugin {
 
   async createIssueSession({ repoPath, worktreePath, issueNum, summary, brief, kickoff, branch, agentPreset, promptOptions }) {
     this.state.issueSessions ??= {}
+    // 复用时不会重填草稿，前端需要独立键；后端沿用旧键才能找回存量会话。
     const key = this.sessionKeyOf(repoPath, branch, issueNum)
+      + (promptOptions?.workMode === 'frontend' ? '|frontend' : '')
     const known = this.state.issueSessions[key]
     // 统一成平台原生路径：会话头里的 cwd 要和侧栏工作区的 path 是同一个拼写。
     const repoDir = resolve(String(repoPath))
@@ -4293,6 +4296,7 @@ export class ChoerodonPlugin {
         sessionId: known,
         title: this.state.issueSessionTitles?.[known] ?? '',
         reused: true,
+        ...(promptOptions?.workMode === 'frontend' ? { promptOptions: { workMode: 'frontend' } } : {}),
         workspaceId: attached.workspaceId ?? '',
         workspaceError: attached.error ?? '',
       }
@@ -4517,13 +4521,15 @@ export class ChoerodonPlugin {
     return { ok: true }
   }
 
-  /** 把建会话传入的选项归一：测试环境 id、是否自动配置种子数据、是否改前端、是否复核、是否自动写回。 */
+  /** 旧请求按后端处理；前端会话不继承隐藏的种子开关，自动交付必须先复核。 */
   promptOptionsOf(input = {}) {
+    const frontend = input.workMode === 'frontend'
     return {
+      workMode: frontend ? 'frontend' : 'backend',
       testEnvId: String(input.testEnvId ?? '').trim(),
-      seedAuto: input.seedAuto === true,
-      modifyFrontend: input.modifyFrontend === true,
-      reviewCompletion: input.reviewCompletion === true,
+      seedAuto: !frontend && input.seedAuto === true,
+      modifyFrontend: frontend || input.modifyFrontend === true,
+      reviewCompletion: input.reviewCompletion === true || (frontend && input.autoDeliver === true),
       autoDeliver: input.autoDeliver === true,
     }
   }
@@ -4533,17 +4539,20 @@ export class ChoerodonPlugin {
    * 明文凭据不进 prompt，只给地址与认证摘要，造数据时由 agent 从本地环境配置自取。
    */
   async workStyleTail(promptOptions) {
+    const frontend = promptOptions.workMode === 'frontend'
     const lines = [
       '## 工作方式约定',
       '1. 动手前先输出详细的设计/修改文档，等我确认后再开发；有不明确的地方先问我，直到 100% 明确。',
-      '2. 需要测试数据时自己造，不要停下来问我要数据。',
-      '3. 只要涉及前端改动，必须先输出接口修改文档；是否真的改前端按下面的选项执行。',
+      frontend ? '2. 【前端开发】在本次工作目录中修改前端代码，先核对页面路由、组件、交互与接口契约；不要修改后端代码。' : '2. 需要测试数据时自己造，不要停下来问我要数据。',
+      frontend ? '3. 接口不满足需求时列出字段、请求与响应差异，使用本地 mock 验证，注明尚未联调。' : '3. 只要涉及前端改动，必须先输出接口修改文档；是否真的改前端按下面的选项执行。',
       '4. Git 只做本地改动：不要 git add、不要 git commit、不要 git push，也不要替我建提交。'
         + '只有我明确说「提交」「推上去」时才执行，执行前先说清动哪个仓库、哪条分支、会不会带未提交的改动。',
     ]
     if (promptOptions.testEnvId) {
       const env = await this.plainTestEnv(promptOptions.testEnvId)
-      if (env) {
+      if (env && frontend) {
+        lines.push(`【测试环境】已选择「${env.name}」，接口地址 ${env.baseUrl}；联调时核对浏览器请求、响应与页面反馈。`)
+      } else if (env) {
         const redisHint = env.redis?.nodes?.length
           ? `Redis ${env.redis.nodes.join('、')}（${env.redis.username ? `用户 ${env.redis.username}，` : ''}${env.redis.password ? '有密码，' : ''}db ${env.redis.db ?? 0}）`
           : ''
@@ -4558,6 +4567,27 @@ export class ChoerodonPlugin {
     } else {
       lines.push('【测试环境】未选择环境，本次不做真实环境测试；需要验证时用 mock 或本地方式。')
     }
+    if (frontend) {
+      lines.push('【前端验证】按锁文件和 package.json 现有脚本运行适用的 lint、类型检查、测试或构建，记录真实命令与退出码。',
+        '【前端交付】列出页面入口、关键交互复现步骤、正常与异常状态、联调或 mock 结果。提供可核对的截图或录屏路径；未实测项说明原因，不把构建通过当作页面验收。')
+    } else {
+      lines.push(...await this.backendWorkStyle(promptOptions))
+    }
+    lines.push(promptOptions.reviewCompletion
+      ? '【完成复核】本次开启复核。在说「做完了」之前先调 choerodon_review_completion，'
+        + '把这一轮真实跑过的命令与退出码、产出文件路径一起传进去；返回 decision=pending 时不得声称完成，'
+        + '按 blockers 补齐，补不齐就如实说明剩下哪一步没做。'
+      : '【完成复核】本次未开启复核。仍然不认计划、自述与只读浏览作为完成依据，但不额外跑复核步骤。')
+    lines.push(promptOptions.autoDeliver
+      ? '【交付写回】复核通过（decision=complete 且 publishWorkItem=true）后，直接调 choerodon_deliver：'
+        + '先 action=prepare 传 issue 与交付正文，再 action=commit 传 writeId；返回 uncertain 时只调 action=reconcile，不要重试。'
+        + '不需要再问我一次。'
+      : '【交付写回】只在用户明确要求写回时调 choerodon_deliver；没授权就不要代为发评论或流转状态。')
+    return lines
+  }
+
+  async backendWorkStyle(promptOptions) {
+    const lines = []
     lines.push(promptOptions.modifyFrontend
       ? '【前端改动】允许修改前端代码，前端仓库在 cd .. 的 hfins-front 目录。'
       : '【前端改动】只输出接口修改文档，不修改任何前端代码。')
@@ -4593,16 +4623,6 @@ export class ChoerodonPlugin {
         + `${seedSaveRule}；保存后给出路径与摘要，我在「测试环境 → 种子数据」里选这个数据包手动执行。`
         + '本次开发没有涉及配置对象时直接说明「无需种子数据」。')
     }
-    lines.push(promptOptions.reviewCompletion
-      ? '【完成复核】本次开启复核。在说「做完了」之前先调 choerodon_review_completion，'
-        + '把这一轮真实跑过的命令与退出码、产出文件路径一起传进去；返回 decision=pending 时不得声称完成，'
-        + '按 blockers 补齐，补不齐就如实说明剩下哪一步没做。'
-      : '【完成复核】本次未开启复核。仍然不认计划、自述与只读浏览作为完成依据，但不额外跑复核步骤。')
-    lines.push(promptOptions.autoDeliver
-      ? '【交付写回】复核通过（decision=complete 且 publishWorkItem=true）后，直接调 choerodon_deliver：'
-        + '先 action=prepare 传 issue 与交付正文，再 action=commit 传 writeId；返回 uncertain 时只调 action=reconcile，不要重试。'
-        + '不需要再问我一次。'
-      : '【交付写回】只在用户明确要求写回时调 choerodon_deliver；没授权就不要代为发评论或流转状态。')
     return lines
   }
 
@@ -5654,7 +5674,12 @@ async function dispatch(plugin, req, res) {
     })
     return replyJson(res, 200, { ...summary, line: summary.line, issueId: body?.issueId })
   }
-  if (method === 'GET' && path === '/companion/info') return replyJson(res, 200, plugin.companionInfo())
+  if (method === 'GET' && path === '/companion/info') return replyJson(res, 200, await plugin.companionInfo())
+  if (method === 'POST' && path === '/companion/model') {
+    const body = await readBody(req)
+    const result = await plugin.saveCompanionModel(body?.selection)
+    return replyJson(res, result.message ? 400 : 200, result)
+  }
   if (method === 'GET' && path === '/skills') {
     // 平台 AI 伙伴的技能目录（组织+项目维度）；没装 cagent 时返回空表，不报错。
     return replyJson(res, 200, { skills: await plugin.skillCatalog({ force: url.searchParams.get('force') === '1' }) })
@@ -5693,6 +5718,8 @@ async function dispatch(plugin, req, res) {
      * 把这段搬到宿主，客户端只负责渲染事件流，时序问题就不存在了。</p>
      */
     const body = await readBody(req)
+    const modelRoute = await expectedCompanionRoute(plugin, body?.expectedModel)
+    if (modelRoute?.message) return replyJson(res, 409, modelRoute)
     const issue = body?.issue && typeof body.issue === 'object' ? body.issue : null
     const skill = body?.skill && typeof body.skill === 'object' ? body.skill : null
     const controller = new AbortController()
@@ -5721,6 +5748,7 @@ async function dispatch(plugin, req, res) {
           + '按这个技能的步骤直接做完：先读工作项详情与截图，再产出结果；只有技能要求先交我审阅、或者必须由我拍板的地方才停下来问。'
         : `请处理工作项 ${text(issue?.num, 60)}${summary ? `（${summary}）` : ''}：先读工作项详情与截图，再按需要产出结果。`)
       await plugin.companionChat({
+        modelRoute,
         sessionId: session.id,
         message: prompt,
         skill: text(skill?.code, 120),
@@ -5808,6 +5836,8 @@ async function dispatch(plugin, req, res) {
   if (method === 'POST' && path === '/companion/chat') {
     // 一次 POST 换一条 SSE 事件流：增量、工具调用、报错都即时推给面板。
     const body = await readBody(req)
+    const modelRoute = await expectedCompanionRoute(plugin, body?.expectedModel)
+    if (modelRoute?.message) return replyJson(res, 409, modelRoute)
     const sessionKey = text(body?.sessionId, 64)
     if (sessionKey && plugin.isCompanionRunning(sessionKey)) {
       return replyJson(res, 409, { message: '这个会话的上一轮还在跑，等它结束或先点「停止」' })
@@ -5827,6 +5857,7 @@ async function dispatch(plugin, req, res) {
     if (res.socket && typeof res.socket.setNoDelay === 'function') res.socket.setNoDelay(true)
     try {
       await plugin.companionChat({
+        modelRoute,
         sessionId: body?.sessionId,
         message: body?.message,
         messages: body?.messages,
@@ -6285,15 +6316,106 @@ ChoerodonPlugin.prototype.companionSystemPrompt = function companionSystemPrompt
   ].join('\n')
 }
 
-/** 面板顶部要显示的那点信息：谁在回答、当前项目、能不能用。 */
-ChoerodonPlugin.prototype.companionInfo = function companionInfo() {
-  const selection = this.ctx.get('agentDefaultModel')?.currentSelection?.() ?? {}
+// 会话索引重建会把 companion 目录中的 JSON 当成会话，偏好单独放在上一级。
+function companionModelPath() {
+  return join(dataDir(), 'companion-model.json')
+}
+
+async function readCompanionModel() {
+  try {
+    return JSON.parse(await readFile(companionModelPath(), 'utf8'))
+  } catch (error) {
+    if (error.code === 'ENOENT') return null
+    throw new Error('无法读取 AI 伙伴模型偏好，请重新选择模型')
+  }
+}
+
+async function companionModels(llm, provider) {
+  let timer
+  const rows = await Promise.race([
+    llm.listModels(provider),
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('模型目录超时')), 5000) }),
+  ]).finally(() => clearTimeout(timer))
+  return rows.filter(row => typeof row?.id === 'string' && row.id.trim() && (!row.provider || row.provider === provider))
+    .map(row => ({ provider, model: row.id, name: text(row.name) || row.id }))
+}
+
+async function companionCatalog(llm, only) {
+  try {
+    const providers = llm.listProviders().filter(row => typeof row.id === 'string' && row.id && (!only || row.id === only))
+    const results = await Promise.allSettled(providers.map(row => companionModels(llm, row.id)))
+    return {
+      models: results.flatMap(row => row.status === 'fulfilled' ? row.value : []),
+      partial: results.some(row => row.status === 'rejected'),
+    }
+  } catch {
+    return { models: [], partial: true }
+  }
+}
+
+function hasCompanionModel(models, selection) {
+  return models.some(row => row.provider === selection.provider && row.model === selection.model)
+}
+
+const MODEL_UNAVAILABLE = '所选伙伴模型不可用，请重新选择或恢复跟随 DSH 默认模型。'
+
+// 在创建会话和发送历史之前核对窗口显示的路由；本轮只用这份快照，不再读其他窗口的选择。
+async function expectedCompanionRoute(plugin, expected) {
+  if (expected === undefined) return null
+  try {
+    const pinned = await readCompanionModel()
+    const selection = pinned ?? plugin.ctx.get('agentDefaultModel')?.currentSelection?.()
+    if (!selection?.provider || !selection.model || selection.provider !== expected?.provider || selection.model !== expected?.model) {
+      return { message: 'AI 伙伴模型已变化，请重新打开伙伴页签确认模型后再发送。' }
+    }
+    if (pinned && !hasCompanionModel((await companionCatalog(plugin.ctx.get('llm'), pinned.provider)).models, pinned)) {
+      return { message: MODEL_UNAVAILABLE }
+    }
+    return { provider: selection.provider, model: selection.model }
+  } catch {
+    return { message: MODEL_UNAVAILABLE }
+  }
+}
+
+/** 只保存宿主目录中的精确路由；null 恢复跟随 DSH，不写主会话默认值。 */
+ChoerodonPlugin.prototype.saveCompanionModel = function saveCompanionModel(selection) {
+  return this.withCompanionLock('model', async () => {
+    let route = null
+    if (selection !== null) {
+      const { provider, model } = selection ?? {}
+      if (!text(provider).trim() || !text(model).trim()) return { message: '请选择服务商和模型' }
+      const { models } = await companionCatalog(this.ctx.get('llm'), provider)
+      if (!hasCompanionModel(models, selection)) return { message: MODEL_UNAVAILABLE }
+      route = { provider, model }
+    }
+    const effective = route ?? this.ctx.get('agentDefaultModel')?.currentSelection?.() ?? {}
+    try {
+      await this.writeCompanionJson(companionModelPath(), route)
+    } catch (error) {
+      console.warn('AI 伙伴模型保存失败，错误码：%s', error.code || 'IO')
+      throw new Error('AI 伙伴模型保存失败，原选择未变')
+    }
+    console.info('AI 伙伴模型选择：%s / %s', route?.provider ?? 'DSH', route?.model ?? '默认')
+    return { pinned: Boolean(route), provider: effective.provider || '', model: effective.model || '' }
+  })
+}
+
+/** 目录只投影模型标识和名称，不向浏览器返回适配器配置。 */
+ChoerodonPlugin.prototype.companionInfo = async function companionInfo() {
+  const llm = this.ctx.get('llm')
+  let pinned
+  let readError = false
+  try { pinned = await readCompanionModel() } catch { readError = true }
+  const selection = pinned ?? this.ctx.get('agentDefaultModel')?.currentSelection?.() ?? {}
+  const { models, partial } = await companionCatalog(llm)
   const project = (this.state.projects ?? []).find((row) => row.id === this.state.projectId)
   return {
     loggedIn: Boolean(this.state.token),
     project: project?.name ?? '',
-    provider: text(selection.provider, 64),
-    model: text(selection.model, 128),
+    provider: selection.provider || '',
+    model: selection.model || '',
+    pinned: readError || pinned != null, models, partial,
+    unavailable: readError || (pinned != null && !hasCompanionModel(models, pinned)),
     toolCount: (this.companionTools ?? []).length,
     ready: Boolean(this.ctx.get('llm')?.stream) && Boolean(this.state.token),
   }
@@ -7648,13 +7770,15 @@ ChoerodonPlugin.prototype.withCompanionLock = function withCompanionLock(key, ta
  * （老界面/脚本还能用）。</p>
  * @param {{ sessionId?: string, message?: string, messages?: Array<{ role: string, content: string }>, skill?: string, res: any, signal: AbortSignal }} input
  */
-ChoerodonPlugin.prototype.companionChat = async function companionChat({ sessionId, message, messages, skill, res, signal }) {
+ChoerodonPlugin.prototype.companionChat = async function companionChat({ sessionId, message, messages, skill, res, signal, modelRoute }) {
   const llm = this.ctx.get('llm')
   if (!llm?.stream) throw new Error('当前 profile 没有模型服务（llm），AI 伙伴需要 DSH 0.2.3 及以上')
   if (!this.state.token) throw new Error('还没登录猪齿鱼：先在「模型接入」里登录')
-  const selection = this.ctx.get('agentDefaultModel')?.currentSelection?.() ?? {}
-  const provider = text(selection.provider, 64)
-  const model = text(selection.model, 128)
+  const pinned = modelRoute ? null : await readCompanionModel()
+  if (pinned !== null && !hasCompanionModel((await companionCatalog(llm, pinned.provider)).models, pinned)) {
+    throw new Error(MODEL_UNAVAILABLE)
+  }
+  const { provider, model } = modelRoute ?? pinned ?? this.ctx.get('agentDefaultModel')?.currentSelection?.() ?? {}
   if (!provider || !model) throw new Error('没有可用的默认模型：先在会话里选一个模型再来')
 
   // 技能目录先取一次：既要给「手动选中的技能」拉正文，也要给模型一个「按意图自己挑」的索引。
@@ -7788,8 +7912,8 @@ ChoerodonPlugin.prototype.companionChat = async function companionChat({ session
     await this.saveCompanionSession(session)
   }
 
-  const info = this.companionInfo()
-  sseWrite(res, { t: 'meta', provider, model, project: info.project, tools: tools.length })
+  const project = (this.state.projects ?? []).find(row => row.id === this.state.projectId)?.name ?? ''
+  sseWrite(res, { t: 'meta', provider, model, project, tools: tools.length })
   let system = this.companionSystemPrompt()
   /** 这一轮用了哪个技能（手动选或模型自选），要记进会话里。 */
   let usedSkillName = ''
@@ -8585,6 +8709,7 @@ export function apply(ctx, config) {
         properties: {
           issue: { type: 'string', description: '工作项 id 或编号。' },
           repoPath: { type: 'string', description: '仓库根目录；省略则用最近选过的仓库。' },
+          workMode: { type: 'string', enum: ['backend', 'frontend'], description: '默认 backend；前端开发选择 frontend，repoPath 指向前端仓库，按项目脚本和页面交互验证。' },
           baseMode: {
             type: 'string',
             enum: ['develop', 'uat', 'prod', 'custom'],
@@ -8602,6 +8727,7 @@ export function apply(ctx, config) {
         return plugin.createWorktree({
           issueId: id,
           repoPath: args?.repoPath,
+          workMode: args?.workMode,
           baseMode: args?.baseMode,
           customBase: args?.customBase,
         })

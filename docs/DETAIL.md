@@ -125,8 +125,8 @@
 | `error` / `done` | 收尾 |
 
 **循环**在宿主里跑：`ctx.llm.stream` → 收到 `finish` 时看 `block-end` 里有没有 `tool-call`；
-有就执行、把 `tool` 结果消息接进历史再来一轮，最多 6 轮。模型用的就是 DSH 当前默认模型
-（`ctx.agentDefaultModel.currentSelection()`），所以换模型只改设置里那一处。
+有就执行、把 `tool` 结果消息接进历史再来一轮，最多 6 轮。AI 伙伴默认跟随 DSH
+（`ctx.agentDefaultModel.currentSelection()`），也可单独指定服务商和模型，不修改宿主默认值。
 
 **消息形状**是自己拼的，字段与宿主 `createUserMessage` 一致（`id`/`role`/`content`/`source`），
 接工具调用时再补 `tool-call` 块与 `role:'tool'` 的 `toolCallId`。适配器只读这几样，
@@ -871,4 +871,3 @@ skillStatus / enabledFlag`，正文只在详情接口的 `skillMdContent` 里，
 不需要 `source` 参数；三种写法都验证过（无参 / `?source=agile` / `?source=backlog`）。
 偶发 `source cannot be null` 是平台校验抖动，重试有效。旧结论「删不掉 / 需要 source」是错的。
 因为不可撤销，插件层要求 `confirm: true` 才执行，并回读确认确实删掉了。
-

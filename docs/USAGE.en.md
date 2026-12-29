@@ -5,6 +5,10 @@
 Brings Choerodon into DeepSeek Harness: account, organization and project, task board, issue read/write,
 skill execution, test environments, AI companion, and model wiring.
 
+**Frontend work:** When opening an issue session, select frontend mode and the actual frontend repository. Use the project's scripts and check page interactions. Document any missing API support for the backend team. Frontend mode skips automatic seed configuration. Backend mode remains the default.
+
+**Switch models:** Pick a model at the top of AI Companion for the next turn, or switch back to the DSH default. Neither action changes the global DSH setting.
+
 ---
 
 ## 1. What it is for

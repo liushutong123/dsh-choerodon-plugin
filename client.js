@@ -1908,7 +1908,11 @@ window.__ModuleLoader__.load({
       const [people, setPeople] = useState([])
       const [peopleLoading, setPeopleLoading] = useState(false)
       const [advanceStatus, setAdvanceStatus] = useState(true)
-      // 会话选项：测试环境 + 是否改前端，拼进会话首条消息。
+      const [workMode, setWorkMode] = useState(() => {
+        try { return window.localStorage.getItem('c7n.workMode') === 'frontend' ? 'frontend' : 'backend' }
+        catch { return 'backend' }
+      })
+      const frontend = workMode === 'frontend'
       const [testEnvs, setTestEnvs] = useState([])
       const [testEnvId, setTestEnvId] = useState('')
       const [modifyFrontend, setModifyFrontend] = useState(false)
@@ -2063,6 +2067,17 @@ window.__ModuleLoader__.load({
             h('div', { style: { color: TOKEN.muted } },
               fixed ? '目录：该分支已检出的工作目录' : `目录：.worktrees/${branchName}`),
           ),
+          h(Row, { label: '工作方式' },
+            h('div', { className: 'c7n-select-wrap' },
+              h('select', {
+                className: 'c7n-select', 'aria-label': '工作方式', value: workMode,
+                onChange: event => {
+                  const next = event.target.value
+                  setWorkMode(next)
+                  try { window.localStorage.setItem('c7n.workMode', next) } catch {}
+                },
+              }, h('option', { value: 'backend' }, '后端开发（默认）'), h('option', { value: 'frontend' }, '前端开发'))),
+            frontend ? h('div', { className: 'c7n-meta' }, '下方请选择前端仓库。按项目脚本和页面交互验证，不改后端。') : null),
           h(
             Row,
             { label: '仓库' },
@@ -2307,7 +2322,7 @@ window.__ModuleLoader__.load({
                 onChange: setTestEnvId,
               }),
             ),
-            h(
+            !frontend && h(
               'div',
               { style: { display: 'flex', alignItems: 'center', gap: 8 } },
               h('input', {
@@ -2323,7 +2338,8 @@ window.__ModuleLoader__.load({
               { style: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 8 } },
               h('input', {
                 type: 'checkbox',
-                checked: reviewCompletion,
+                checked: reviewCompletion || (frontend && autoDeliver),
+                disabled: frontend && autoDeliver,
                 onChange: (event) => setReviewCompletion(event.target.checked),
                 style: { width: 15, height: 15, accentColor: TOKEN.accent, cursor: 'pointer' },
               }),
@@ -2340,7 +2356,7 @@ window.__ModuleLoader__.load({
               }),
               h('span', { style: { color: TOKEN.muted, fontSize: 12 } }, '复核通过后自动写回工作项（发交付评论 / 改状态，不再逐次问我）'),
             ),
-            h(SeedAutoOption, { checked: seedAuto, onChange: setSeedAuto }),
+            !frontend && h(SeedAutoOption, { checked: seedAuto, onChange: setSeedAuto }),
           ),
           h(
             'div',
@@ -2367,6 +2383,7 @@ window.__ModuleLoader__.load({
                     assignee: assigneeMode === 'target' ? assigneePick : '',
                     advanceStatus,
                     testEnvId,
+                    workMode,
                     modifyFrontend,
                     seedAuto,
                     reviewCompletion,
@@ -4445,6 +4462,7 @@ window.__ModuleLoader__.load({
                 assignee: payload.assignee || '',
                 advanceStatus: payload.advanceStatus !== false,
                 testEnvId: payload.testEnvId || '',
+                workMode: payload.workMode,
                 modifyFrontend: payload.modifyFrontend === true,
                 reviewCompletion: payload.reviewCompletion === true,
                 autoDeliver: payload.autoDeliver === true,
@@ -5412,6 +5430,7 @@ window.__ModuleLoader__.load({
      */
     function CompanionTab({ state, setError, kickoff, onKickoffHandled }) {
       const [info, setInfo] = useState(null)
+      const [savingModel, setSavingModel] = useState(false)
       /** 会话列表（标题/条数）与当前会话。 */
       const [sessions, setSessions] = useState([])
       const [sessionId, setSessionId] = useState('')
@@ -5743,7 +5762,7 @@ window.__ModuleLoader__.load({
 
       const send = useCallback(async (raw, options = {}) => {
         const value = String(raw ?? '').trim()
-        if (!value || busy) return
+        if (!value || busy || savingModel || !info || info.unavailable) return
         // 正文里 @技能名 优先于下拉选择：和平台「@角色」的用法一致。
         const mentioned = skills.find((row) => row.name && value.includes(`@${row.name}`))
         const useSkill = options.skill || mentioned?.code || skillCode
@@ -5765,12 +5784,20 @@ window.__ModuleLoader__.load({
             body: JSON.stringify({
               // 会话模式下历史在宿主那边，这里只送这一句话；没会话时退回整段历史。
               sessionId: activeSession || undefined,
+              expectedModel: { provider: info.provider, model: info.model },
               ...(activeSession ? { message: value } : { messages: story.map((row) => ({ role: row.role, content: row.text })) }),
               ...(useSkill ? { skill: useSkill } : {}),
             }),
             credentials: 'same-origin',
             signal: controller.signal,
           })
+          if (response.status === 409) {
+            setDraft(current => current || value)
+            setMessages(base)
+            setLocalError((await response.json()).message)
+            setInfo(await api('/companion/info'))
+            return
+          }
           if (!response.ok || !response.body) {
             const rawText = await response.text()
             let message = `请求失败（HTTP ${response.status}）`
@@ -5862,7 +5889,7 @@ window.__ModuleLoader__.load({
           abortRef.current = null
           setBusy(false)
         }
-      }, [busy, messages, openSession, patchLast, refreshSessions, sessionId, skills, skillCode])
+      }, [busy, savingModel, info, messages, openSession, patchLast, refreshSessions, sessionId, skills, skillCode])
 
       /**
        * 一键开工：宿主建会话并直接跑第一轮，这里只负责把事件流画出来。
@@ -5893,7 +5920,7 @@ window.__ModuleLoader__.load({
           const response = await fetch(new URL('choerodon/companion/kickoff', document.baseURI).href, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ issue: task.issue, skill: task.skill }),
+            body: JSON.stringify({ issue: task.issue, skill: task.skill, expectedModel: { provider: info.provider, model: info.model } }),
             credentials: 'same-origin',
             signal: controller.signal,
           })
@@ -5992,22 +6019,20 @@ window.__ModuleLoader__.load({
           abortRef.current = null
           setBusy(false)
         }
-      }, [busy, openSession, patchLast, refreshSessions])
+      }, [busy, info, openSession, patchLast, refreshSessions])
 
       /**
        * 从工作项抽屉过来的「一键开工」：页签挂载时触发一次。
        *
-       * <p>依赖数组故意留空：带上 send / busy 这类每次重渲染都会换的东西，
-       * effect 会重跑，上一次的 cleanup 把在途请求标成 cancelled，第一轮就没了
-       * （0.12.2 的故障：会话建出来、消息 0 条）。kickoff 只会由面板在切页签前注入，
-       * 所以「挂载时读一次 prop」就够了。</p>
+       * 等模型信息就绪再开工，避免切换页签时按错误服务商发送工单。
        */
+      const startedTask = useRef(null)
       useEffect(() => {
-        if (!kickoff) return
+        if (!kickoff || !info || info.unavailable || savingModel || busy || startedTask.current === kickoff) return
+        startedTask.current = kickoff
         startKickoff(kickoff)
         onKickoffHandled?.()
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-      }, [])
+      }, [kickoff, info, savingModel, busy, startKickoff, onKickoffHandled])
 
       /** 当前会话这一轮是不是还在跑（本地流或后台）。 */
       const currentRunning = sessions.some((row) => row.id === sessionId && row.running)
@@ -6094,6 +6119,24 @@ window.__ModuleLoader__.load({
 
       const loggedIn = Boolean(state?.loggedIn) || Boolean(info?.loggedIn)
       const model = info?.model || ''
+      const models = info?.models ?? []
+      const selectedModel = info?.unavailable ? '-1' : info?.pinned ? String(models.findIndex(row => row.provider === info.provider && row.model === model)) : ''
+      async function changeModel(event) {
+        const value = event.target.value
+        const row = models[Number(value)]
+        if (busy || currentRunning || savingModel || (value !== '' && !row)) return
+        const selection = value === '' ? null : { provider: row.provider, model: row.model }
+        setSavingModel(true)
+        setLocalError('')
+        try {
+          const saved = await api('/companion/model', { body: { selection } })
+          setInfo(previous => ({ ...previous, ...saved, unavailable: false }))
+        } catch (failure) {
+          setLocalError(failure.message)
+        } finally {
+          setSavingModel(false)
+        }
+      }
       const project = info?.project || ''
 
       return h(
@@ -6172,7 +6215,19 @@ window.__ModuleLoader__.load({
               h(
                 'div',
                 { className: 'c7n-cmp-chips' },
-                h('span', { className: 'c7n-cmp-chip' }, '模型 ', h('b', null, model || '未选择')),
+                h('label', { className: 'c7n-cmp-chip', style: { maxWidth: '100%' } }, savingModel ? '保存中…' : '模型',
+                  h('select', {
+                    className: 'c7n-select', 'aria-label': 'AI 伙伴模型', value: selectedModel,
+                    style: { maxWidth: 'min(42vw, 280px)', minWidth: 0, height: 'auto', padding: '2px 6px', appearance: 'auto' },
+                    title: '仅影响 AI 伙伴的下一轮对话，不改变 DSH 默认模型',
+                    disabled: busy || currentRunning || savingModel || (!models.length && !info?.pinned), onChange: changeModel,
+                  },
+                  h('option', { value: '' }, !info ? '加载中…' : info.pinned ? '跟随 DSH 默认模型' : `跟随 DSH：${model || '未选择'}`),
+                  selectedModel === '-1' ? h('option', { value: '-1', disabled: true }, `${model || '原选择'}（不可用）`) : null,
+                  ...models.map((row, i) => h('option', { key: i, value: String(i) }, `${row.provider} / ${row.model}`)))),
+                info?.unavailable ? h('span', { role: 'alert' }, '原模型不可用，请重选或恢复默认') :
+                  info?.partial ? h('span', { className: 'c7n-meta' }, '部分模型目录加载失败') : null,
+                info && !info.models ? h('span', { className: 'c7n-meta' }, '重启 DSH 后可切换模型') : null,
                 project ? h('span', { className: 'c7n-cmp-chip' }, '项目 ', h('b', null, project)) : null,
                 h('span', { className: 'c7n-cmp-chip' }, '工具 ', h('b', null, String(info?.toolCount ?? 0))),
                 binding?.issue?.num
@@ -6443,7 +6498,7 @@ window.__ModuleLoader__.load({
                   small: true,
                   primary: true,
                   // 这一轮还在跑（本地流或后台跑）就不能再发：按钮显示「回答中…」。
-                  disabled: busy || currentRunning || !draft.trim() || !loggedIn || needsRestart,
+                  disabled: busy || savingModel || !info || info.unavailable || currentRunning || !draft.trim() || !loggedIn || needsRestart,
                   onClick: () => send(draft),
                 },
                 busy || currentRunning ? '回答中…' : '发送',
