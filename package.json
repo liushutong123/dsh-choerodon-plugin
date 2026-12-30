@@ -1,6 +1,6 @@
 {
   "name": "dsh-choerodon",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "type": "module",
   "description": "猪齿鱼（Choerodon）账号、项目上下文、任务看板、工作项全链路、会话工作方式约定、完成复核与交付写回（幂等三段式）、任务记忆、开发记录、本机资产仓库、测试环境管理、种子数据（七类配置对象）落地与自动配置、AI 伙伴与模型接入",
   "author": "shutong.liu@hand-china.com",
